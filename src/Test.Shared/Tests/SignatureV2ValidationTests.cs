@@ -121,6 +121,42 @@ namespace Test.Shared.Tests
                 AssertHelper.StringContains(body, "AccessControlPolicy", "ACL body");
             }, token).ConfigureAwait(false);
 
+            await runner.RunTestAsync("V2 signed URL with response-* overrides signed over decoded values (as Amazon S3 and botocore do) is accepted", async (ct) =>
+            {
+                string url = CreateBotocoreStyleV2SignedUrl(server, "test-object.txt", Overrides(), null);
+                HttpResponseMessage response = await server.HttpClient.GetAsync(url, ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(HttpStatusCode.OK, response, "V2 signed URL with response overrides");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V2 signed URL with response-* overrides signed over URL-encoded values is rejected, as on Amazon S3", async (ct) =>
+            {
+                string url = CreateBotocoreStyleV2SignedUrl(server, "test-object.txt", Overrides(), null, signEncoded: true);
+                HttpResponseMessage response = await server.HttpClient.GetAsync(url, ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(HttpStatusCode.Forbidden, response, "encoded StringToSign");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V2 signed URL with a response-* override changed after signing is rejected", async (ct) =>
+            {
+                string url = CreateBotocoreStyleV2SignedUrl(server, "test-object.txt", Overrides(), null);
+                string tampered = url.Replace("text%2Fplain", "text%2Fhtml");
+                AssertHelper.AreNotEqual(url, tampered, "URL changed");
+                HttpResponseMessage response = await server.HttpClient.GetAsync(tampered, ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(HttpStatusCode.Forbidden, response, "tampered override");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V2 header signature with response-* overrides signed over decoded values is accepted", async (ct) =>
+            {
+                string[][] overrides = Overrides();
+                string date = DateTime.UtcNow.ToString("R");
+                string resource = "/" + server.Bucket + "/test-object.txt?" + JoinOverrides(overrides, false);
+                string signature = HmacSha1(server.SecretKey, "GET\n\n\n" + date + "\n" + resource);
+                HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, server.BaseUrl + "/" + server.Bucket + "/test-object.txt?" + JoinOverrides(overrides, true));
+                request.Headers.TryAddWithoutValidation("Date", date);
+                request.Headers.TryAddWithoutValidation("Authorization", "AWS " + server.AccessKey + ":" + signature);
+                HttpResponseMessage response = await server.HttpClient.SendAsync(request, ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(HttpStatusCode.OK, response, "V2 header signature with response overrides");
+            }, token).ConfigureAwait(false);
+
             await runner.RunTestAsync("Wrong V2 secret key is rejected", async (ct) =>
             {
                 string url = server.BaseUrl + "/";
@@ -200,6 +236,51 @@ namespace Test.Shared.Tests
                 HttpRequestMessage request = CreateRequestWithHeaders(method, url, headers);
                 request.Headers.TryAddWithoutValidation("Authorization", result.AuthorizationHeader);
                 return request;
+            }
+        }
+
+        private static string[][] Overrides()
+        {
+            return new[]
+            {
+                new[] { "response-content-disposition", "attachment; filename=\"a b.txt\"" },
+                new[] { "response-content-type", "text/plain; charset=utf-8" }
+            };
+        }
+
+        private static string JoinOverrides(string[][] overrides, bool encode)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (string[] o in overrides)
+            {
+                if (sb.Length > 0) sb.Append("&");
+                sb.Append(o[0]).Append("=").Append(encode ? Uri.EscapeDataString(o[1]) : o[1]);
+            }
+
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Build a V2 presigned GET URL the way botocore does, independently of the signature library: the StringToSign's
+        /// canonical resource carries the subresource values decoded (or, with signEncoded, as they appear in the URL).
+        /// </summary>
+        private static string CreateBotocoreStyleV2SignedUrl(S3TestServer server, string key, string[][] overrides, long? expires, bool signEncoded = false)
+        {
+            long expiresValue = expires ?? DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds();
+            string path = "/" + server.Bucket + "/" + key;
+            string stringToSign = "GET\n\n\n" + expiresValue + "\n" + path + "?" + JoinOverrides(overrides, signEncoded);
+            string signature = HmacSha1(server.SecretKey, stringToSign);
+            return server.BaseUrl + path + "?" + JoinOverrides(overrides, true)
+                + "&AWSAccessKeyId=" + Uri.EscapeDataString(server.AccessKey)
+                + "&Expires=" + expiresValue
+                + "&Signature=" + Uri.EscapeDataString(signature);
+        }
+
+        private static string HmacSha1(string secretKey, string stringToSign)
+        {
+            using (HMACSHA1 hmac = new HMACSHA1(Encoding.UTF8.GetBytes(secretKey)))
+            {
+                return Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(stringToSign)));
             }
         }
 

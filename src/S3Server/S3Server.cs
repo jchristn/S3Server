@@ -1898,7 +1898,8 @@
                 s3ctx.Http.Request.Headers,
                 bucketName))
             {
-                if (!SignaturesMatch(result.Signature, s3ctx.Request.Signature))
+                string expected = V2SignatureOverDecodedSubresources(result.StringToSign, result.CanonicalizedResource, secretKey) ?? result.Signature;
+                if (!SignaturesMatch(expected, s3ctx.Request.Signature))
                 {
                     _Settings.Logger?.Invoke(_Header + "invalid v2 signature '" + s3ctx.Request.Signature + "'");
                     MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeMismatch);
@@ -1936,13 +1937,63 @@
                 s3ctx.Http.Request.Headers,
                 bucketName))
             {
-                if (!SignaturesMatch(result.Signature, s3ctx.Request.Signature))
+                string expected = V2SignatureOverDecodedSubresources(result.StringToSign, result.CanonicalizedResource, secretKey) ?? result.Signature;
+                if (!SignaturesMatch(expected, s3ctx.Request.Signature))
                 {
                     _Settings.Logger?.Invoke(_Header + "invalid v2 signed URL signature '" + s3ctx.Request.Signature + "'");
                     MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeMismatch);
                     throw new S3Exception(new Error(ErrorCode.SignatureDoesNotMatch));
                 }
             }
+        }
+
+        /// <summary>
+        /// Amazon S3 signs the values of the subresources in a Signature Version 2 canonical resource (for example
+        /// response-content-disposition) URL-decoded, as clients send them before encoding; a signature over the encoded
+        /// values is rejected.  The signature generator keeps the values as they appear in the URL, so the resource is
+        /// rebuilt with decoded values and signed here.  Returns null when there is nothing to change.
+        /// </summary>
+        internal static string V2SignatureOverDecodedSubresources(string stringToSign, string canonicalizedResource, string secretKey)
+        {
+            if (String.IsNullOrEmpty(stringToSign) || String.IsNullOrEmpty(canonicalizedResource) || secretKey == null) return null;
+            if (!stringToSign.EndsWith(canonicalizedResource, StringComparison.Ordinal)) return null;
+
+            int queryStart = canonicalizedResource.IndexOf('?');
+            if (queryStart < 0) return null;
+
+            string decodedResource = canonicalizedResource.Substring(0, queryStart + 1) + DecodeSubresourceValues(canonicalizedResource.Substring(queryStart + 1));
+            if (String.Equals(decodedResource, canonicalizedResource, StringComparison.Ordinal)) return null;
+
+            string decodedStringToSign = stringToSign.Substring(0, stringToSign.Length - canonicalizedResource.Length) + decodedResource;
+            using (HMACSHA1 hmac = new HMACSHA1(Encoding.UTF8.GetBytes(secretKey)))
+            {
+                return Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(decodedStringToSign)));
+            }
+        }
+
+        private static string DecodeSubresourceValues(string query)
+        {
+            string[] parts = query.Split('&');
+            for (int i = 0; i < parts.Length; i++)
+            {
+                int equals = parts[i].IndexOf('=');
+                if (equals < 0) continue;
+
+                string value = parts[i].Substring(equals + 1);
+                string decoded;
+                try
+                {
+                    decoded = Uri.UnescapeDataString(value);
+                }
+                catch (UriFormatException)
+                {
+                    decoded = value;
+                }
+
+                parts[i] = parts[i].Substring(0, equals + 1) + decoded;
+            }
+
+            return String.Join("&", parts);
         }
 
         private static string GetSignatureFullUrl(S3Context s3ctx)
