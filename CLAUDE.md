@@ -267,6 +267,10 @@ OperationLimitsSettings.MaxPutObjectSize controls maximum object size for PutObj
 
 Two layers: HTTP `Transfer-Encoding: chunked` (`TransferChunked`, removed by `HttpChunkedRequestStream`, so `Data` is the entity body) and `aws-chunked` (`AwsChunked`, decoded by `AwsChunkReader` in `ReadChunk`, trailers into `Trailers`). `Chunked` is either. `ReadChunk()` returns the innermost layer's chunks until `IsFinal`. S3Context never disposes the request stream (Watson owns it); a body read to its end keeps the connection alive. Body failures surface through the internal `BodyError` (IncompleteBody, EntityTooLarge).
 
+## Recent Changes in v8.2.1
+
+- SigV4 presigned URLs verified: S3Request.ParseV4QueryAuthentication sets AccessKey/Region/SignedHeaders/Signature from the query when there is no Authorization header; S3Server.ValidateV4PresignedParameters checks the parameters and expiry (400 AuthorizationQueryParametersError, 403 AccessDenied) before GetSecretKey; the signature uses X-Amz-Date, the query without X-Amz-Signature, and UNSIGNED-PAYLOAD
+
 ## Recent Changes in v8.2.0
 
 - Chunked request bodies de-framed and aws-chunked decoded with trailers; S3Context no longer disposes the request stream

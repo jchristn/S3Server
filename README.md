@@ -308,6 +308,8 @@ server.Service.GetSecretKey = (ctx) =>
 };
 ```
 
+Signature V4 is accepted in either form Amazon S3 accepts: the `Authorization` header, or the query string of a presigned URL (`X-Amz-Algorithm`, `X-Amz-Credential`, `X-Amz-Date`, `X-Amz-Expires`, `X-Amz-SignedHeaders`, `X-Amz-Signature`, as produced by `aws s3 presign`, boto3 `generate_presigned_url`, and the AWS SDKs). For a presigned URL, `ctx.Request.AccessKey`, `Region`, `SignedHeaders`, and `Signature` come from the decoded query, so `GetSecretKey` looks the key up the same way. The signature is computed over `X-Amz-Date` and `UNSIGNED-PAYLOAD` (or the `x-amz-content-sha256` header when the client sends one). Before the secret key is looked up, a presigned URL with a missing or malformed parameter, or an `X-Amz-Expires` that is not 1 to 604800 seconds, is answered with `400 AuthorizationQueryParametersError`; an expired one, or one dated more than 15 minutes in the future, with `403 AccessDenied`.
+
 When `EnableSignatureV2` is `true`, S3Server validates legacy V2 header signatures such as `Authorization: AWS AWSAccessKeyId:Signature` and V2 signed URLs containing `AWSAccessKeyId`, `Expires`, and `Signature`. Expired V2 signed URLs are rejected. V2 support is intended for compatibility with older S3 clients and S3-compatible storage ecosystems; AWS has deprecated Signature V2, so leave it disabled unless you need that legacy behavior.
 
 ### Anonymous Public Access
@@ -602,8 +604,10 @@ string Key                    // Object key
 string VersionId              // Version ID (if versioning enabled)
 
 // Authentication
-string AccessKey              // AWS access key
-string Signature              // Request signature
+string AccessKey              // AWS access key (Authorization header, or X-Amz-Credential / AWSAccessKeyId of a presigned URL)
+string Region                 // Region of the SigV4 credential scope
+List<string> SignedHeaders    // SigV4 signed headers (Authorization header or X-Amz-SignedHeaders)
+string Signature              // Request signature (Authorization header, or X-Amz-Signature / Signature of a presigned URL)
 S3SignatureVersion SignatureVersion // Version2, Version4, or Unknown
 
 // Content details
@@ -1110,6 +1114,10 @@ Have a feature request or found an issue? Please [file an issue on GitHub](https
 ## Version History
 
 Refer to [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
+
+## New in v8.2.1
+
+- Signature Version 4 presigned URLs (`aws s3 presign`, boto3 `generate_presigned_url`, the AWS SDKs' presigners) are verified; before, they were all refused with `403 AccessDenied`. Malformed, expired, and future-dated presigned URLs get Amazon S3's errors, including the new `ErrorCode.AuthorizationQueryParametersError`; see [CHANGELOG.md](CHANGELOG.md)
 
 ## New in v8.2.0
 

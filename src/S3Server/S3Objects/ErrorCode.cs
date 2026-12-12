@@ -631,6 +631,15 @@
         /// </summary>
         [EnumMember(Value = "MaxPostPreDataLengthExceeded")]
         [XmlEnum(Name = "MaxPostPreDataLengthExceeded")]
-        MaxPostPreDataLengthExceeded
+        MaxPostPreDataLengthExceeded,
+
+        /// <summary>
+        /// The query-string authentication parameters of a Signature Version 4 presigned URL are missing or malformed
+        /// (for example an unsupported X-Amz-Algorithm, a malformed X-Amz-Credential or X-Amz-Date, or an X-Amz-Expires
+        /// that is not between 1 and 604800 seconds).  Maps to HTTP 400.
+        /// </summary>
+        [EnumMember(Value = "AuthorizationQueryParametersError")]
+        [XmlEnum(Name = "AuthorizationQueryParametersError")]
+        AuthorizationQueryParametersError
     }
 }

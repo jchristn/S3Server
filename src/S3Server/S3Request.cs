@@ -1302,6 +1302,50 @@
 
         #region Private-Methods
 
+        /// <summary>
+        /// A Signature Version 4 presigned URL carries its authentication in the query (X-Amz-Algorithm, X-Amz-Credential,
+        /// X-Amz-SignedHeaders, X-Amz-Signature), not in an Authorization header.  Set the access key, region, signed
+        /// headers, and signature from it, as ParseAuthorizationHeader does for the header form, so the secret key can
+        /// be looked up and the signature verified.  The values are read URL-decoded: X-Amz-Credential arrives as
+        /// <c>access%2Fdate%2Fregion%2Fs3%2Faws4_request</c>.
+        /// </summary>
+        private void ParseV4QueryAuthentication()
+        {
+            string algorithm = RetrieveFirstQueryValue("X-Amz-Algorithm", "x-amz-algorithm");
+            string credential = RetrieveFirstQueryValue("X-Amz-Credential", "x-amz-credential");
+            if (String.IsNullOrEmpty(algorithm) && String.IsNullOrEmpty(credential)) return;
+
+            SignatureVersion = S3SignatureVersion.Version4;
+
+            if (!String.IsNullOrEmpty(credential))
+            {
+                // <access key>/<yyyyMMdd>/<region>/<service>/aws4_request; the access key is everything before the scope.
+                string[] parts = credential.Split('/');
+                if (parts.Length >= 5)
+                {
+                    AccessKey = String.Join("/", parts, 0, parts.Length - 4).Trim();
+                    Region = parts[parts.Length - 3].Trim();
+                }
+            }
+
+            string signedHeaders = RetrieveFirstQueryValue("X-Amz-SignedHeaders", "x-amz-signedheaders");
+            if (!String.IsNullOrEmpty(signedHeaders))
+            {
+                foreach (string header in signedHeaders.Split(';'))
+                {
+                    string trimmed = header.Trim();
+                    if (trimmed.Length > 0) SignedHeaders.Add(trimmed);
+                }
+
+                SignedHeaders.Sort();
+            }
+
+            string signature = RetrieveFirstQueryValue("X-Amz-Signature", "x-amz-signature");
+            if (!String.IsNullOrEmpty(signature)) Signature = signature.Trim();
+
+            _Logger?.Invoke(_Header + "V4 query authentication, region " + Region + ", signed headers " + String.Join(";", SignedHeaders));
+        }
+
         private void ParseHttpContext()
         {
             if (_HttpRequest == null) throw new InvalidOperationException("HTTP context not supplied in the S3 request object.");
@@ -1394,6 +1438,10 @@
                     && !String.IsNullOrEmpty(Signature))
                 {
                     SignatureVersion = S3SignatureVersion.Version2;
+                }
+                else if (_HttpRequest.Headers == null || !HeaderExists("authorization"))
+                {
+                    ParseV4QueryAuthentication();
                 }
             }
 

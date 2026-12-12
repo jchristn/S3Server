@@ -2,13 +2,13 @@
 
 	<PropertyGroup>
 		<TargetFrameworks>netstandard2.1;net8.0;net10.0</TargetFrameworks>
-		<Version>8.2.0</Version>
+		<Version>8.2.1</Version>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>
 		<Authors>Joel Christner</Authors>
 		<Description>Emulated Amazon Web Services (AWS) Simple Storage Service (S3) server-side interface.</Description>
 		<Copyright>(c)2026 Joel Christner</Copyright>
-		<PackageReleaseNotes>Chunked request bodies are de-framed (Data is the entity body; aws-chunked decoded with trailers; the request stream is no longer disposed), ListBuckets paging, partNumber part reads with InvalidPartNumber, ownership controls callbacks, subresources without a callback never fall through to plain bucket or object operations, Host-header virtual hosting with the bare base domain as path-style, browser-based POST uploads (Object.Post), and fixes for SigV2 presigned URLs with response-* overrides and SigV4 STREAMING-UNSIGNED-PAYLOAD-TRAILER requests.</PackageReleaseNotes>
+		<PackageReleaseNotes>8.2.1: Signature Version 4 presigned URLs (query-string authentication, as from aws s3 presign, boto3 generate_presigned_url, and the AWS SDKs) are verified; before, every one was refused with 403 AccessDenied. 8.2.0: Chunked request bodies are de-framed (Data is the entity body; aws-chunked decoded with trailers; the request stream is no longer disposed), ListBuckets paging, partNumber part reads with InvalidPartNumber, ownership controls callbacks, subresources without a callback never fall through to plain bucket or object operations, Host-header virtual hosting with the bare base domain as path-style, browser-based POST uploads (Object.Post), and fixes for SigV2 presigned URLs with response-* overrides and SigV4 STREAMING-UNSIGNED-PAYLOAD-TRAILER requests.</PackageReleaseNotes>
 		<PackageTags>aws s3 storage rest interface server less3 minio ceph view opentelemetry telemetry metrics tracing</PackageTags>
 		<PackageProjectUrl>https://github.com/jchristn/S3Server</PackageProjectUrl>
 		<RepositoryUrl>https://github.com/jchristn/S3Server</RepositoryUrl>

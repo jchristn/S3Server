@@ -38,6 +38,8 @@
                         return "The email address you provided is associated with more than one account.";
                     case ErrorCode.AuthorizationHeaderMalformed:
                         return "The authorization header you provided is invalid.";
+                    case ErrorCode.AuthorizationQueryParametersError:
+                        return "The query-string authentication parameters you provided are missing or malformed.";
                     case ErrorCode.BadDigest:
                         return "The Content-MD5 you specified did not match what we received.";
                     case ErrorCode.BucketAlreadyExists:
@@ -357,6 +359,8 @@
                     case ErrorCode.AmbiguousGrantByEmailAddress:
                         return 400;
                     case ErrorCode.AuthorizationHeaderMalformed:
+                        return 400;
+                    case ErrorCode.AuthorizationQueryParametersError:
                         return 400;
                     case ErrorCode.BadDigest:
                         return 400;

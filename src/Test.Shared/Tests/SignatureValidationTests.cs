@@ -599,6 +599,247 @@ namespace Test.Shared.Tests
                 DeleteObjectsResponse response = await server.S3Client.DeleteObjectsAsync(request, ct).ConfigureAwait(false);
                 AssertHelper.StatusCodeEquals(200, (int)response.HttpStatusCode, "DeleteObjects with signature");
             }, token).ConfigureAwait(false);
+
+            await RunPresignedUrlTestsAsync(runner, server, token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Signature Version 4 presigned URLs (query-string authentication), as the AWS CLI's <c>aws s3 presign</c>,
+        /// boto3's <c>generate_presigned_url</c>, and the AWS SDK for .NET's <c>GetPreSignedURL</c> produce them.
+        /// </summary>
+        private static async Task RunPresignedUrlTestsAsync(TestRunner runner, S3TestServer server, CancellationToken token)
+        {
+            await runner.RunTestAsync("V4 presigned GET from the AWS SDK is accepted", async (ct) =>
+            {
+                server.ClearObservedRequests();
+                server.ClearSecretKeyAccessKeys();
+                string url = await server.S3Client.GetPreSignedURLAsync(new GetPreSignedUrlRequest
+                {
+                    BucketName = server.Bucket,
+                    Key = "presigned-sdk.txt",
+                    Verb = HttpVerb.GET,
+                    Expires = DateTime.UtcNow.AddMinutes(5),
+                    Protocol = Protocol.HTTP
+                }).ConfigureAwait(false);
+
+                HttpResponseMessage response = await SendUnsigned(server, HttpMethod.Get, url, ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(HttpStatusCode.OK, response, "SDK presigned GET");
+                AssertHelper.AreEqual("hello", await response.Content.ReadAsStringAsync().ConfigureAwait(false), "body");
+                AssertHelper.IsNotNull(server.LastObservedRequest, "observed request");
+                AssertHelper.AreEqual(S3SignatureVersion.Version4, server.LastObservedRequest.SignatureVersion, "signature version");
+                AssertHelper.AreEqual(server.AccessKey, server.LastObservedRequest.AccessKey, "access key");
+                AssertHelper.IsTrue(Array.IndexOf(server.SecretKeyAccessKeys.ToArray(), server.AccessKey) >= 0, "secret key looked up for the credential's access key");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned PUT from the AWS SDK is accepted", async (ct) =>
+            {
+                string url = await server.S3Client.GetPreSignedURLAsync(new GetPreSignedUrlRequest
+                {
+                    BucketName = server.Bucket,
+                    Key = "presigned-put.txt",
+                    Verb = HttpVerb.PUT,
+                    Expires = DateTime.UtcNow.AddMinutes(5),
+                    Protocol = Protocol.HTTP
+                }).ConfigureAwait(false);
+
+                using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Put, url))
+                {
+                    request.Content = new StringContent("presigned upload");
+                    HttpResponseMessage response = await server.HttpClient.SendAsync(request, ct).ConfigureAwait(false);
+                    AssertHelper.StatusCodeEquals(HttpStatusCode.OK, response, "SDK presigned PUT");
+                }
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET with encoded key and response override is accepted", async (ct) =>
+            {
+                List<KeyValuePair<string, string>> extra = new List<KeyValuePair<string, string>>
+                {
+                    new KeyValuePair<string, string>("response-content-disposition", "attachment; filename=\"a b+c.txt\"")
+                };
+
+                string url = CreateV4PresignedUrl(server, "GET", "dir/a b+c~é.txt", extra, DateTime.UtcNow, 300);
+                HttpResponseMessage response = await SendUnsigned(server, HttpMethod.Get, url, ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(HttpStatusCode.OK, response, "presigned GET with encoded key");
+                AssertHelper.AreEqual("dir/a b+c~é.txt", server.LastObservedRequest.Key, "decoded key");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET with a tampered signature returns SignatureDoesNotMatch", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-tampered.txt", null, DateTime.UtcNow, 300);
+                url = url.Substring(0, url.Length - 1) + (url.EndsWith("0") ? "1" : "0");
+                await AssertPresignedError(server, url, HttpStatusCode.Forbidden, "SignatureDoesNotMatch", ct).ConfigureAwait(false);
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET signed with the wrong secret returns SignatureDoesNotMatch", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-wrong-secret.txt", null, DateTime.UtcNow, 300, secretKey: "not-the-secret");
+                await AssertPresignedError(server, url, HttpStatusCode.Forbidden, "SignatureDoesNotMatch", ct).ConfigureAwait(false);
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET for another path returns SignatureDoesNotMatch", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-a.txt", null, DateTime.UtcNow, 300);
+                url = url.Replace("/presigned-a.txt?", "/presigned-b.txt?");
+                await AssertPresignedError(server, url, HttpStatusCode.Forbidden, "SignatureDoesNotMatch", ct).ConfigureAwait(false);
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET for an unknown access key returns AccessDenied", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-unknown.txt", null, DateTime.UtcNow, 300, accessKey: "AKIAUNKNOWNEXAMPLE");
+                await AssertPresignedError(server, url, HttpStatusCode.Forbidden, "AccessDenied", ct).ConfigureAwait(false);
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("Expired V4 presigned GET returns AccessDenied", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-expired.txt", null, DateTime.UtcNow.AddMinutes(-10), 60);
+                string body = await AssertPresignedError(server, url, HttpStatusCode.Forbidden, "AccessDenied", ct).ConfigureAwait(false);
+                AssertHelper.StringContains(body, "Request has expired", "expired message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET dated in the future returns AccessDenied", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-future.txt", null, DateTime.UtcNow.AddHours(2), 60);
+                string body = await AssertPresignedError(server, url, HttpStatusCode.Forbidden, "AccessDenied", ct).ConfigureAwait(false);
+                AssertHelper.StringContains(body, "Request is not valid yet", "not yet valid message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET with X-Amz-Expires over seven days returns AuthorizationQueryParametersError", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-week.txt", null, DateTime.UtcNow, 604801);
+                await AssertPresignedError(server, url, HttpStatusCode.BadRequest, "AuthorizationQueryParametersError", ct).ConfigureAwait(false);
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET with an unsupported algorithm returns AuthorizationQueryParametersError", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-alg.txt", null, DateTime.UtcNow, 300);
+                url = url.Replace("X-Amz-Algorithm=AWS4-HMAC-SHA256", "X-Amz-Algorithm=AWS4-HMAC-SHA1");
+                await AssertPresignedError(server, url, HttpStatusCode.BadRequest, "AuthorizationQueryParametersError", ct).ConfigureAwait(false);
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET without X-Amz-Date returns AuthorizationQueryParametersError", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-nodate.txt", null, DateTime.UtcNow, 300);
+                url = RemoveParameter(url, "X-Amz-Date");
+                await AssertPresignedError(server, url, HttpStatusCode.BadRequest, "AuthorizationQueryParametersError", ct).ConfigureAwait(false);
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET with a malformed credential returns AuthorizationQueryParametersError", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-cred.txt", null, DateTime.UtcNow, 300);
+                int start = url.IndexOf("X-Amz-Credential=", StringComparison.Ordinal);
+                int end = url.IndexOf('&', start);
+                url = url.Substring(0, start) + "X-Amz-Credential=" + Uri.EscapeDataString(server.AccessKey) + url.Substring(end);
+                await AssertPresignedError(server, url, HttpStatusCode.BadRequest, "AuthorizationQueryParametersError", ct).ConfigureAwait(false);
+            }, token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Build a Signature Version 4 presigned URL independently of the signature library, following the AWS
+        /// specification: the canonical query is every parameter but X-Amz-Signature, URI-encoded and sorted; the
+        /// payload is UNSIGNED-PAYLOAD; only host is signed.
+        /// </summary>
+        private static string CreateV4PresignedUrl(
+            S3TestServer server,
+            string method,
+            string key,
+            List<KeyValuePair<string, string>> extraQuery,
+            DateTime signedUtc,
+            int expiresSeconds,
+            string accessKey = null,
+            string secretKey = null)
+        {
+            accessKey = accessKey ?? server.AccessKey;
+            secretKey = secretKey ?? server.SecretKey;
+            string region = "us-west-1";
+            string amzDate = signedUtc.ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            string scopeDate = amzDate.Substring(0, 8);
+            string scope = scopeDate + "/" + region + "/s3/aws4_request";
+            string path = "/" + server.Bucket + "/" + UriEncode(key, false);
+            string host = server.Hostname + ":" + server.Port;
+
+            List<KeyValuePair<string, string>> query = new List<KeyValuePair<string, string>>();
+            if (extraQuery != null) query.AddRange(extraQuery);
+            query.Add(new KeyValuePair<string, string>("X-Amz-Algorithm", "AWS4-HMAC-SHA256"));
+            query.Add(new KeyValuePair<string, string>("X-Amz-Credential", accessKey + "/" + scope));
+            query.Add(new KeyValuePair<string, string>("X-Amz-Date", amzDate));
+            query.Add(new KeyValuePair<string, string>("X-Amz-Expires", expiresSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            query.Add(new KeyValuePair<string, string>("X-Amz-SignedHeaders", "host"));
+
+            List<string> encoded = new List<string>();
+            foreach (KeyValuePair<string, string> kvp in query) encoded.Add(UriEncode(kvp.Key, true) + "=" + UriEncode(kvp.Value, true));
+            encoded.Sort(StringComparer.Ordinal);
+            string canonicalQuery = String.Join("&", encoded);
+
+            string canonicalRequest = method + "\n" + path + "\n" + canonicalQuery + "\n" + "host:" + host + "\n\n" + "host\n" + "UNSIGNED-PAYLOAD";
+            string stringToSign = "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + Hex(Sha256(Encoding.UTF8.GetBytes(canonicalRequest)));
+
+            byte[] signingKey = Hmac(Encoding.UTF8.GetBytes("AWS4" + secretKey), scopeDate);
+            signingKey = Hmac(signingKey, region);
+            signingKey = Hmac(signingKey, "s3");
+            signingKey = Hmac(signingKey, "aws4_request");
+            string signature = Hex(Hmac(signingKey, stringToSign));
+
+            return server.BaseUrl + path + "?" + canonicalQuery + "&X-Amz-Signature=" + signature;
+        }
+
+        private static string UriEncode(string value, bool encodeSlash)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (byte b in Encoding.UTF8.GetBytes(value))
+            {
+                char c = (char)b;
+                bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~';
+                if (unreserved || (c == '/' && !encodeSlash)) sb.Append(c);
+                else sb.Append('%').Append(b.ToString("X2"));
+            }
+
+            return sb.ToString();
+        }
+
+        private static byte[] Sha256(byte[] data)
+        {
+            using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create()) return sha.ComputeHash(data);
+        }
+
+        private static byte[] Hmac(byte[] key, string data)
+        {
+            using (System.Security.Cryptography.HMACSHA256 hmac = new System.Security.Cryptography.HMACSHA256(key)) return hmac.ComputeHash(Encoding.UTF8.GetBytes(data));
+        }
+
+        private static string Hex(byte[] data)
+        {
+            return Convert.ToHexString(data).ToLowerInvariant();
+        }
+
+        private static string RemoveParameter(string url, string name)
+        {
+            int queryStart = url.IndexOf('?');
+            List<string> kept = new List<string>();
+            foreach (string part in url.Substring(queryStart + 1).Split('&'))
+            {
+                if (!part.StartsWith(name + "=", StringComparison.Ordinal)) kept.Add(part);
+            }
+
+            return url.Substring(0, queryStart) + "?" + String.Join("&", kept);
+        }
+
+        private static async Task<HttpResponseMessage> SendUnsigned(S3TestServer server, HttpMethod method, string url, CancellationToken ct)
+        {
+            using (HttpRequestMessage request = new HttpRequestMessage(method, url))
+            {
+                return await server.HttpClient.SendAsync(request, ct).ConfigureAwait(false);
+            }
+        }
+
+        private static async Task<string> AssertPresignedError(S3TestServer server, string url, HttpStatusCode status, string code, CancellationToken ct)
+        {
+            int readsBefore = server.ObjectReadCount;
+            HttpResponseMessage response = await SendUnsigned(server, HttpMethod.Get, url, ct).ConfigureAwait(false);
+            string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            AssertHelper.StatusCodeEquals(status, response, "presigned rejection status");
+            AssertHelper.StringContains(body, "<Code>" + code + "</Code>", "presigned rejection code");
+            AssertHelper.AreEqual(readsBefore, server.ObjectReadCount, "object read callback not invoked");
+            return body;
         }
 
         private static async Task<AmazonS3Exception> CaptureAmazonS3Exception(Func<Task> action)

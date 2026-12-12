@@ -1742,6 +1742,10 @@
             }
             else
             {
+                string presignedTimestamp = null;
+                if (s3ctx.Request.SignatureVersion == S3SignatureVersion.Version4 && IsV4Presigned(s3ctx.Request))
+                    presignedTimestamp = ValidateV4PresignedParameters(s3ctx.Request, DateTime.UtcNow);
+
                 string secretKey = Service.GetSecretKey(s3ctx);
                 if (String.IsNullOrEmpty(secretKey))
                 {
@@ -1773,8 +1777,12 @@
                             payloadHashMode = V4PayloadHashEnum.IsStreaming;
                     }
 
-                    string timestamp = null;
-                    if (s3ctx.Http.Request.Headers != null)
+                    // A presigned URL is signed over UNSIGNED-PAYLOAD unless the client sent and signed x-amz-content-sha256.
+                    if (presignedTimestamp != null && String.IsNullOrEmpty(contentSha256))
+                        payloadHashMode = V4PayloadHashEnum.Unsigned;
+
+                    string timestamp = presignedTimestamp;
+                    if (String.IsNullOrEmpty(timestamp) && s3ctx.Http.Request.Headers != null)
                         timestamp = s3ctx.Http.Request.Headers["x-amz-date"];
                     if (String.IsNullOrEmpty(timestamp))
                         timestamp = DateTime.UtcNow.ToString(Constants.AmazonTimestampFormatCompact);
@@ -1784,6 +1792,10 @@
                         requestBody = s3ctx.Http.Request.DataAsBytes;
 
                     string sigFullUrl = GetSignatureFullUrl(s3ctx);
+
+                    // The canonical query of a presigned URL is every parameter except X-Amz-Signature itself.
+                    if (presignedTimestamp != null)
+                        sigFullUrl = RemoveQueryParameters(sigFullUrl, "X-Amz-Signature");
 
                     V4SignatureResult result = new V4SignatureResult(
                         timestamp,
@@ -2069,6 +2081,106 @@
                 MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeError);
                 throw new S3Exception(new Error(ErrorCode.SignatureDoesNotMatch), e);
             }
+        }
+
+        /// <summary>
+        /// Longest X-Amz-Expires a Signature Version 4 presigned URL may carry, in seconds (seven days), as on Amazon S3.
+        /// </summary>
+        internal const int MaxPresignedExpirySeconds = 604800;
+
+        /// <summary>
+        /// How far in the future a presigned URL's X-Amz-Date may be, in seconds, before the URL is refused as not yet valid.
+        /// </summary>
+        internal const int PresignedClockSkewSeconds = 900;
+
+        /// <summary>
+        /// Whether the request carries Signature Version 4 query-string authentication (a presigned URL) rather than an
+        /// Authorization header.
+        /// </summary>
+        internal static bool IsV4Presigned(S3Request request)
+        {
+            if (request == null) return false;
+            if (!String.IsNullOrEmpty(request.Authorization)) return false;
+            return HasQuerystringAny(request, "X-Amz-Algorithm", "x-amz-algorithm", "X-Amz-Credential", "x-amz-credential");
+        }
+
+        /// <summary>
+        /// Check the query-string authentication parameters of a Signature Version 4 presigned URL as Amazon S3 does,
+        /// before the secret key is looked up: every parameter present and well formed (400
+        /// AuthorizationQueryParametersError), X-Amz-Expires at most seven days, and the URL neither expired nor dated
+        /// in the future (403 AccessDenied).  Returns X-Amz-Date, the timestamp the signature is computed over.
+        /// </summary>
+        internal static string ValidateV4PresignedParameters(S3Request request, DateTime nowUtc)
+        {
+            string algorithm = QueryValue(request, "X-Amz-Algorithm", "x-amz-algorithm");
+            string credential = QueryValue(request, "X-Amz-Credential", "x-amz-credential");
+            string signedHeaders = QueryValue(request, "X-Amz-SignedHeaders", "x-amz-signedheaders");
+            string signature = QueryValue(request, "X-Amz-Signature", "x-amz-signature");
+            string amzDate = QueryValue(request, "X-Amz-Date", "x-amz-date");
+            string expires = QueryValue(request, "X-Amz-Expires", "x-amz-expires");
+
+            if (!String.Equals(algorithm, "AWS4-HMAC-SHA256", StringComparison.Ordinal))
+                throw PresignedParameterError("X-Amz-Algorithm only supports \"AWS4-HMAC-SHA256\".");
+
+            if (String.IsNullOrEmpty(credential)
+                || String.IsNullOrEmpty(signedHeaders)
+                || String.IsNullOrEmpty(signature)
+                || String.IsNullOrEmpty(amzDate)
+                || String.IsNullOrEmpty(expires))
+            {
+                throw PresignedParameterError("Query-string authentication requires the X-Amz-Algorithm, X-Amz-Credential, X-Amz-Signature, X-Amz-Date, X-Amz-SignedHeaders, and X-Amz-Expires parameters.");
+            }
+
+            if (credential.Split('/').Length < 5 || String.IsNullOrEmpty(request.AccessKey) || String.IsNullOrEmpty(request.Region))
+                throw PresignedParameterError("Error parsing the X-Amz-Credential parameter; expecting \"<access key>/<date>/<region>/<service>/aws4_request\".");
+
+            if (!DateTime.TryParseExact(amzDate, Constants.AmazonTimestampFormatCompact, CultureInfo.InvariantCulture,
+                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out DateTime signedUtc))
+            {
+                throw PresignedParameterError("X-Amz-Date must be in the ISO8601 Long Format \"yyyyMMdd'T'HHmmss'Z'\".");
+            }
+
+            if (!Int32.TryParse(expires, NumberStyles.None, CultureInfo.InvariantCulture, out int seconds) || seconds < 1)
+                throw PresignedParameterError("X-Amz-Expires must be a positive number of seconds.");
+
+            if (seconds > MaxPresignedExpirySeconds)
+                throw PresignedParameterError("X-Amz-Expires must be less than a week (in seconds) that is; the given X-Amz-Expires must be less than " + MaxPresignedExpirySeconds.ToString(CultureInfo.InvariantCulture) + " seconds.");
+
+            if ((signedUtc - nowUtc).TotalSeconds > PresignedClockSkewSeconds)
+            {
+                MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeExpired);
+                Error notYetValid = new Error(ErrorCode.AccessDenied);
+                notYetValid.Message = "Request is not valid yet";
+                throw new S3Exception(notYetValid);
+            }
+
+            if (nowUtc > signedUtc.AddSeconds(seconds))
+            {
+                MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeExpired);
+                Error expired = new Error(ErrorCode.AccessDenied);
+                expired.Message = "Request has expired";
+                throw new S3Exception(expired);
+            }
+
+            return amzDate;
+        }
+
+        private static string QueryValue(S3Request request, params string[] keys)
+        {
+            foreach (string key in keys)
+            {
+                if (request.QuerystringExists(key)) return request.RetrieveQueryValue(key);
+            }
+
+            return null;
+        }
+
+        private static S3Exception PresignedParameterError(string message)
+        {
+            MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeMismatch);
+            Error error = new Error(ErrorCode.AuthorizationQueryParametersError);
+            error.Message = message;
+            return new S3Exception(error);
         }
 
         private static bool HasAuthenticationMaterial(S3Context s3ctx)

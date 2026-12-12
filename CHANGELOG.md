@@ -2,6 +2,23 @@
 
 ## Current Version
 
+v8.2.1 (2026-12-12)
+
+Fixes Signature Version 4 presigned URLs. No public API is removed or changed.
+
+Fixed
+
+- Signature Version 4 presigned URLs (query-string authentication: `X-Amz-Algorithm`, `X-Amz-Credential`, `X-Amz-Date`, `X-Amz-Expires`, `X-Amz-SignedHeaders`, `X-Amz-Signature`, as produced by `aws s3 presign`, boto3 `generate_presigned_url`, and the AWS SDKs' presigners) are verified. Before, S3Request read the access key, region, signed headers, and signature only from an `Authorization` header, so for a presigned URL `S3Request.AccessKey` was null and `SignatureVersion` was `Unknown`; `Service.GetSecretKey` therefore found no secret and every presigned URL was refused with `403 AccessDenied`. S3Request now sets `AccessKey`, `Region`, `SignedHeaders`, `Signature`, and `SignatureVersion` (`Version4`) from the URL-decoded query parameters when there is no `Authorization` header, and S3Server verifies the signature over `X-Amz-Date`, the canonical query without `X-Amz-Signature`, and `UNSIGNED-PAYLOAD` (or the `x-amz-content-sha256` header when the client sends one), as Amazon S3 does
+- Presigned URL parameters are checked before the secret key is looked up, with Amazon S3's errors: a missing parameter, an `X-Amz-Algorithm` other than `AWS4-HMAC-SHA256`, a malformed `X-Amz-Credential` or `X-Amz-Date`, or an `X-Amz-Expires` that is not 1 to 604800 seconds is answered with `400 AuthorizationQueryParametersError`; an expired URL with `403 AccessDenied` ("Request has expired"), and one whose `X-Amz-Date` is more than 15 minutes ahead of the server's clock with `403 AccessDenied` ("Request is not valid yet")
+
+Added
+
+- `ErrorCode.AuthorizationQueryParametersError` (`400`), appended to the enumeration so existing values keep their numbers
+
+Tests
+
+- `SignatureV4` suite: presigned GET and PUT from the AWS SDK for .NET, a presigned GET built independently of the signature library with a key needing encoding (space, `+`, `~`, non-ASCII) and a `response-content-disposition` override, and rejections for a tampered signature, the wrong secret, another path, an unknown access key, an expired URL, a URL dated in the future, `X-Amz-Expires` over seven days, an unsupported algorithm, a missing `X-Amz-Date`, and a malformed credential; none reaches the object callback
+
 v8.2.0 (2026-12-12)
 
 Chunked request bodies, ListBuckets paging, part reads, ownership controls, subresource routing, Host-header virtual hosting, browser-based POST uploads, and two signature fixes. Every Amazon S3 behavior below was recorded from Amazon S3 (us-west-1). Additive minor release: no public API is removed; see "Changed" for behavior that differs from 8.1.5.
