@@ -287,6 +287,12 @@
         /// </summary>
         [EnumMember(Value = "Unsupported")]
         Unsupported,
+        /// <summary>
+        /// Browser-based POST upload (POST /bucket, or POST / virtual-hosted, with a multipart/form-data body and no
+        /// subresource).  Routed to Object.Post, with the form in S3Request.PostFields, PostFile, and PostPolicy.
+        /// </summary>
+        [EnumMember(Value = "ObjectPost")]
+        ObjectPost,
 
         #endregion
     }

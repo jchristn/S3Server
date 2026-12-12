@@ -66,7 +66,8 @@
                     new RunnerSuiteSource("ListBucketsPaging", "ListBuckets paging", ListBucketsPagingTests.RunAllAsync),
                     new RunnerSuiteSource("PartNumberRead", "Part number reads", PartNumberReadTests.RunAllAsync),
                     new RunnerSuiteSource("SubresourceRouting", "Subresource routing", SubresourceRoutingTests.RunAllAsync),
-                    new RunnerSuiteSource("VirtualHosting", "Virtual hosting", VirtualHostingTests.RunAllAsync)));
+                    new RunnerSuiteSource("VirtualHosting", "Virtual hosting", VirtualHostingTests.RunAllAsync),
+                    new RunnerSuiteSource("PostObject", "POST uploads", PostObjectTests.RunAllAsync)));
         }
 
         /// <summary>

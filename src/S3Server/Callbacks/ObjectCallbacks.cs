@@ -88,6 +88,17 @@
         public Func<S3Context, RestoreRequest, Task<RestoreObjectResult>> Restore { get; set; } = null;
 
         /// <summary>
+        /// Store an object uploaded with a browser-based POST form (POST /bucket with multipart/form-data).
+        /// S3Server has read the fields before the file part into ctx.Request.PostFields, set ctx.Request.Key (with
+        /// ${filename} replaced), verified the policy signature when signatures are enabled, and decoded the policy into
+        /// ctx.Request.PostPolicy; evaluate it with PostPolicy.Evaluate.  Read the file from ctx.Request.PostFile.
+        /// S3Server answers as Amazon S3 does, from the success_action_redirect field (303 to that URL with bucket, key,
+        /// and etag added) or the success_action_status field (200 empty, 201 with a PostResponse body, otherwise 204),
+        /// with the ETag, x-amz-version-id, and Location headers from the result.  A null result is treated as an empty one.
+        /// </summary>
+        public Func<S3Context, Task<PostObjectResult>> Post { get; set; } = null;
+
+        /// <summary>
         /// Read an object's legal hold status.
         /// </summary>
         public Func<S3Context, Task<LegalHold>> ReadLegalHold { get; set; } = null;

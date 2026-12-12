@@ -5,6 +5,7 @@
     using System.Collections.Specialized;
     using System.Globalization;
     using System.IO;
+    using System.Text;
     using System.Linq;
     using System.Net;
     using System.Text.Json.Serialization;
@@ -211,6 +212,42 @@
         /// Upload ID.
         /// </summary>
         public string UploadId { get; set; } = null;
+
+        /// <summary>
+        /// The form fields of a browser-based POST upload (ObjectPost) that precede the file part, in the order sent.
+        /// Names are matched without regard to case, as Amazon S3 does (PostFields["KEY"] finds a "key" field).  Values are
+        /// as sent (key before ${filename} substitution; see Key for the result).  Fields after the file part are ignored,
+        /// as Amazon S3 does.  Empty for other requests.  Never null.
+        /// The object's Content-Type, Cache-Control, x-amz-meta-* and similar settings arrive here, not in the headers.
+        /// </summary>
+        public NameValueCollection PostFields { get; private set; } = new NameValueCollection(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The content of the file part of a browser-based POST upload (ObjectPost), read from the request body as it is
+        /// read, without buffering the file.  Returns 0 at the end of the file part; throws IOException if the body ends
+        /// first, and S3Exception (EntityTooLarge) past OperationLimits.MaxPutObjectSize, which S3Server answers with.
+        /// Null for other requests.  Not thread-safe; read it once.
+        /// </summary>
+        [JsonIgnore]
+        public Stream PostFile { get; private set; } = null;
+
+        /// <summary>
+        /// The filename the file part of a browser-based POST upload carried in its Content-Disposition, or null.
+        /// </summary>
+        public string PostFileName { get; private set; } = null;
+
+        /// <summary>
+        /// The Content-Type header of the file part of a browser-based POST upload, or null.  Amazon S3 takes the object's
+        /// content type from the Content-Type form field (PostFields), not from this.
+        /// </summary>
+        public string PostFileContentType { get; private set; } = null;
+
+        /// <summary>
+        /// The decoded policy document of a browser-based POST upload, or null when the form has none.  S3Server decodes
+        /// it and verifies its signature; evaluating its expiration and conditions is the application's job (see
+        /// PostPolicy.Evaluate).
+        /// </summary>
+        public PostPolicy PostPolicy { get; internal set; } = null;
 
         /// <summary>
         /// For a request of type Unsupported, the Amazon S3 subresource it named (for example cors), so DefaultRequestHandler
@@ -610,7 +647,8 @@
                     || RequestType == S3RequestType.ObjectWriteLegalHold
                     || RequestType == S3RequestType.ObjectWriteRetention
                     || RequestType == S3RequestType.ObjectWriteTags
-                    || RequestType == S3RequestType.ObjectCopy)
+                    || RequestType == S3RequestType.ObjectCopy
+                    || RequestType == S3RequestType.ObjectPost)
                 {
                     return true;
                 }
@@ -697,6 +735,7 @@
                     case S3RequestType.ObjectDeleteMultiple:
                     case S3RequestType.ObjectDeleteTags:
                     case S3RequestType.ObjectRestore:
+                    case S3RequestType.ObjectPost:
                     case S3RequestType.ObjectWrite:
                     case S3RequestType.ObjectCopy:
                     case S3RequestType.ObjectWriteLegalHold:
@@ -1009,6 +1048,217 @@
         #region Internal-Methods
 
         /// <summary>
+        /// Record the error S3Server answers with when reading the body fails.
+        /// </summary>
+        /// <param name="error">Error.</param>
+        internal void SetBodyError(S3Exception error)
+        {
+            if (_BodyError == null) _BodyError = error;
+        }
+
+        /// <summary>
+        /// Read the form fields of a browser-based POST upload up to the file part, and expose the file part as PostFile.
+        /// Sets Key from the key field, with ${filename} replaced by the file part's filename.
+        /// </summary>
+        /// <param name="maxFieldsSize">Largest number of body bytes accepted before the file content.</param>
+        /// <param name="maxFileSize">Largest file accepted.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>Task.</returns>
+        /// <exception cref="S3Exception">The form is malformed, too large before the file, or lacks the key or file.</exception>
+        internal async Task ParsePostFormAsync(long maxFieldsSize, long maxFileSize, CancellationToken token)
+        {
+            string boundary = MultipartBoundary(ContentType);
+            if (String.IsNullOrEmpty(boundary) || Data == null)
+                throw new S3Exception(new Error(ErrorCode.MalformedPOSTRequest));
+
+            byte[] partDelimiter = Encoding.ASCII.GetBytes("\r\n--" + boundary);
+            string firstDelimiter = "--" + boundary;
+            PostFormReader reader = new PostFormReader(Data);
+            int maxLine = 16384;
+
+            try
+            {
+                // Preamble, then the first boundary.
+                while (true)
+                {
+                    string line = await reader.ReadLineAsync(maxLine, token).ConfigureAwait(false);
+                    if (line == null) throw new S3Exception(new Error(ErrorCode.MalformedPOSTRequest));
+                    if (line == firstDelimiter) break;
+                    if (line == firstDelimiter + "--") throw NoFile();
+                    CheckPreData(reader.Consumed, maxFieldsSize);
+                }
+
+                while (true)
+                {
+                    string name = null;
+                    string fileName = null;
+                    string partContentType = null;
+
+                    while (true)
+                    {
+                        string header = await reader.ReadLineAsync(maxLine, token).ConfigureAwait(false);
+                        if (header == null) throw new S3Exception(new Error(ErrorCode.MalformedPOSTRequest));
+                        CheckPreData(reader.Consumed, maxFieldsSize);
+                        if (header.Length == 0) break;
+
+                        int colon = header.IndexOf(':');
+                        if (colon < 1) continue;
+                        string headerName = header.Substring(0, colon).Trim();
+                        string headerValue = header.Substring(colon + 1).Trim();
+
+                        if (headerName.Equals("Content-Disposition", StringComparison.OrdinalIgnoreCase))
+                        {
+                            name = DispositionParameter(headerValue, "name");
+                            fileName = DispositionParameter(headerValue, "filename");
+                        }
+                        else if (headerName.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                        {
+                            partContentType = headerValue;
+                        }
+                    }
+
+                    if (name != null && name.Equals("file", StringComparison.OrdinalIgnoreCase))
+                    {
+                        CheckPreData(reader.Consumed, maxFieldsSize);
+                        PostFileName = fileName;
+                        PostFileContentType = partContentType;
+                        PostFile = new PostFileStream(reader, partDelimiter, maxFileSize, SetBodyError);
+                        break;
+                    }
+
+                    // A field: its value runs to the next delimiter.
+                    int index;
+                    while ((index = reader.IndexOf(partDelimiter)) < 0)
+                    {
+                        CheckPreData(reader.Consumed + reader.Available - partDelimiter.Length, maxFieldsSize);
+                        if (!await reader.FillMoreAsync(token).ConfigureAwait(false))
+                            throw new S3Exception(new Error(ErrorCode.MalformedPOSTRequest));
+                    }
+
+                    CheckPreData(reader.Consumed + index, maxFieldsSize);
+                    string value = reader.TakeString(index);
+                    reader.Skip(partDelimiter.Length);
+                    if (name != null) PostFields.Add(name, value);
+
+                    string rest = await reader.ReadLineAsync(maxLine, token).ConfigureAwait(false);
+                    if (rest == null || rest.StartsWith("--", StringComparison.Ordinal)) throw NoFile();
+                }
+            }
+            catch (IOException)
+            {
+                if (BodyError != null) throw BodyError;
+                throw new S3Exception(new Error(ErrorCode.MalformedPOSTRequest));
+            }
+
+            string key = PostFields["key"];
+            if (key == null)
+            {
+                Error noKey = new Error(ErrorCode.InvalidArgument);
+                noKey.Message = "Bucket POST must contain a field named 'key'.  If it is specified, please check the order of the fields.";
+                noKey.ArgumentName = "key";
+                noKey.ArgumentValue = "";
+                throw new S3Exception(noKey);
+            }
+
+            Key = key.Replace("${filename}", PostFileName ?? "");
+        }
+
+        #endregion
+
+        #region Private-Post-Form-Methods
+
+        private static S3Exception NoFile()
+        {
+            Error error = new Error(ErrorCode.InvalidArgument);
+            error.Message = "POST requires exactly one file upload per request.";
+            error.ArgumentName = "file";
+            error.ArgumentValue = "0";
+            return new S3Exception(error);
+        }
+
+        private static void CheckPreData(long bytes, long max)
+        {
+            if (bytes <= max) return;
+            Error error = new Error(ErrorCode.MaxPostPreDataLengthExceeded);
+            error.MaxPostPreDataLengthBytes = max;
+            throw new S3Exception(error);
+        }
+
+        /// <summary>
+        /// The boundary parameter of a multipart/form-data Content-Type, or null.
+        /// </summary>
+        internal static string MultipartBoundary(string contentType)
+        {
+            if (!IsMultipartFormData(contentType)) return null;
+            foreach (string part in contentType.Split(';'))
+            {
+                string trimmed = part.Trim();
+                if (trimmed.StartsWith("boundary=", StringComparison.OrdinalIgnoreCase))
+                {
+                    string value = trimmed.Substring(9).Trim();
+                    if (value.Length >= 2 && value[0] == '"' && value[value.Length - 1] == '"') value = value.Substring(1, value.Length - 2);
+                    return value.Length > 0 ? value : null;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Whether a Content-Type is multipart/form-data.
+        /// </summary>
+        internal static bool IsMultipartFormData(string contentType)
+        {
+            if (String.IsNullOrEmpty(contentType)) return false;
+            string media = contentType.Split(';')[0].Trim();
+            return media.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string DispositionParameter(string disposition, string parameter)
+        {
+            int i = 0;
+            while (i < disposition.Length)
+            {
+                int semicolon = disposition.IndexOf(';', i);
+                if (semicolon < 0) return null;
+                i = semicolon + 1;
+                while (i < disposition.Length && disposition[i] == ' ') i++;
+
+                int equals = disposition.IndexOf('=', i);
+                if (equals < 0) return null;
+                string name = disposition.Substring(i, equals - i).Trim();
+                i = equals + 1;
+
+                string value;
+                if (i < disposition.Length && disposition[i] == '"')
+                {
+                    StringBuilder sb = new StringBuilder();
+                    i++;
+                    while (i < disposition.Length && disposition[i] != '"')
+                    {
+                        if (disposition[i] == '\\' && i + 1 < disposition.Length) i++;
+                        sb.Append(disposition[i]);
+                        i++;
+                    }
+
+                    i++;
+                    value = sb.ToString();
+                }
+                else
+                {
+                    int end = disposition.IndexOf(';', i);
+                    if (end < 0) end = disposition.Length;
+                    value = disposition.Substring(i, end - i).Trim();
+                    i = end;
+                }
+
+                if (name.Equals(parameter, StringComparison.OrdinalIgnoreCase)) return value;
+            }
+
+            return null;
+        }
+
+        /// <summary>
         /// For a request of type Unsupported, whether Amazon S3 accepts its method on the subresource (501 NotImplemented)
         /// or not (405 MethodNotAllowed).
         /// </summary>
@@ -1299,6 +1549,16 @@
             {
                 case S3RequestType.ListBuckets:
                     ValidateMaxBuckets();
+                    break;
+
+                case S3RequestType.ObjectPost:
+                    if (!IsMultipartFormData(ContentType))
+                    {
+                        // Recorded from Amazon S3 for a text/plain and an application/x-www-form-urlencoded body.
+                        Error notMultipart = new Error(ErrorCode.PreconditionFailed);
+                        notMultipart.Condition = "Bucket POST must be of the enclosure-type multipart/form-data";
+                        throw new S3Exception(notMultipart);
+                    }
                     break;
 
                 // Amazon S3 words the negative-value error differently per operation; these match it exactly.
@@ -1928,6 +2188,8 @@
                     {
                         if (QuerystringExists("delete"))
                             RequestType = S3RequestType.ObjectDeleteMultiple;
+                        else if (String.IsNullOrEmpty(Key) && S3Subresources.Find(S3Subresources.Bucket, (name) => QuerystringExists(name)) == null)
+                            RequestType = S3RequestType.ObjectPost;
 
                         if (!String.IsNullOrEmpty(Key))
                         {

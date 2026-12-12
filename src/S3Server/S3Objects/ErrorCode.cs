@@ -622,6 +622,15 @@
         /// </summary>
         [EnumMember(Value = "OwnershipControlsNotFoundError")]
         [XmlEnum(Name = "OwnershipControlsNotFoundError")]
-        OwnershipControlsNotFoundError
+        OwnershipControlsNotFoundError,
+
+        /// <summary>
+        /// The form fields before the file part of a browser-based POST upload are larger than allowed (see
+        /// OperationLimitsSettings.MaxPostFormFieldsSize).  Maps to HTTP 400.  This is the code Amazon S3 sends;
+        /// MaxPostPreDataLengthExceededError is kept for compatibility.  Set Error.MaxPostPreDataLengthBytes.
+        /// </summary>
+        [EnumMember(Value = "MaxPostPreDataLengthExceeded")]
+        [XmlEnum(Name = "MaxPostPreDataLengthExceeded")]
+        MaxPostPreDataLengthExceeded
     }
 }

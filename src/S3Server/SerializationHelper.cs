@@ -338,6 +338,7 @@
         private static string GetXmlNamespace(Type type)
         {
             if (type == typeof(Error)) return "";
+            if (type == typeof(PostResponse)) return "";
             if (type == typeof(BucketLoggingStatus)) return S3LoggingXmlNamespace;
             return S3XmlNamespace;
         }

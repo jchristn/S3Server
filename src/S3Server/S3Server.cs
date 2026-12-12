@@ -10,6 +10,7 @@
     using System.Net.NetworkInformation;
     using System.Security.Cryptography;
     using System.Text;
+    using System.Threading;
     using System.Threading.Tasks;
     using AWSSignatureGenerator;
     using WatsonWebserver;
@@ -307,6 +308,19 @@
 
                     if (!_Settings.RouteSuffixRangesToReadRange)
                         s3ctx.Request.RouteSuffixRangeAsObjectRead();
+
+                    if (s3ctx.Request.RequestType == S3RequestType.ObjectPost)
+                    {
+                        // A form upload's credentials and key are in the form, so the fields are read before anything
+                        // that needs them.  The file part is left in the body for the callback to stream.
+                        await s3ctx.Request.ParsePostFormAsync(
+                            _Settings.OperationLimits.MaxPostFormFieldsSize,
+                            _Settings.OperationLimits.MaxPutObjectSize,
+                            CancellationToken.None).ConfigureAwait(false);
+
+                        if (!_Settings.EnableSignatures && !String.IsNullOrEmpty(s3ctx.Request.PostFields["policy"]))
+                            s3ctx.Request.PostPolicy = PostPolicy.Parse(s3ctx.Request.PostFields["policy"]);
+                    }
 
                     if (_Settings.ValidateSignaturesBeforePreRequestHandler)
                         await ValidateSignatureInstrumentedAsync(s3ctx, rt).ConfigureAwait(false);
@@ -1114,6 +1128,16 @@
                             }
                             break;
 
+                        case S3RequestType.ObjectPost:
+                            if (Object.Post != null)
+                            {
+                                PostObjectResult postResult = await InvokeCallbackAsync(s3ctx, "Object.Post", () => Object.Post(s3ctx)).ConfigureAwait(false);
+                                if (s3ctx.Request.PostFile != null) rt?.RecordObjectSize(s3ctx.Request.PostFile.Position);
+                                await SendPostResponse(s3ctx, postResult ?? new PostObjectResult()).ConfigureAwait(false);
+                                return;
+                            }
+                            break;
+
                         case S3RequestType.ObjectRestore:
                             if (Object.Restore != null)
                             {
@@ -1695,6 +1719,12 @@
                 throw new S3Exception(new Error(ErrorCode.AccessDenied));
             }
 
+            if (s3ctx.Request.RequestType == S3RequestType.ObjectPost)
+            {
+                await ValidatePostSignatureAsync(s3ctx).ConfigureAwait(false);
+                return;
+            }
+
             if (!HasAuthenticationMaterial(s3ctx))
             {
                 if (Service.IsAnonymousRequestAllowed != null
@@ -1789,6 +1819,187 @@
                     throw new S3Exception(new Error(ErrorCode.AccessDenied));
                 }
             }
+        }
+
+        /// <summary>
+        /// A browser-based POST upload is signed over its base64 policy, carried in the form: SigV4 (x-amz-algorithm,
+        /// x-amz-credential, x-amz-signature) or, with EnableSignatureV2, SigV2 (AWSAccessKeyId, signature).
+        /// The signature is checked before the policy is decoded, as on Amazon S3.
+        /// </summary>
+        private async Task ValidatePostSignatureAsync(S3Context s3ctx)
+        {
+            NameValueCollection fields = s3ctx.Request.PostFields;
+            string policy = fields["policy"];
+            string v4Signature = fields["x-amz-signature"];
+            string algorithm = fields["x-amz-algorithm"];
+            string credential = fields["x-amz-credential"];
+            string v2Signature = fields["signature"];
+            string v2AccessKey = fields["AWSAccessKeyId"];
+
+            bool signed = !String.IsNullOrEmpty(v4Signature)
+                || !String.IsNullOrEmpty(algorithm)
+                || !String.IsNullOrEmpty(credential)
+                || !String.IsNullOrEmpty(v2Signature)
+                || !String.IsNullOrEmpty(v2AccessKey);
+
+            if (!signed)
+            {
+                if (Service.IsAnonymousRequestAllowed != null
+                    && await Service.IsAnonymousRequestAllowed(s3ctx).ConfigureAwait(false))
+                {
+                    _Settings.Logger?.Invoke(_Header + "anonymous POST upload allowed without signature validation");
+                    MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeAnonymous);
+                    if (!String.IsNullOrEmpty(policy)) s3ctx.Request.PostPolicy = PostPolicy.Parse(policy);
+                    return;
+                }
+
+                _Settings.Logger?.Invoke(_Header + "unsigned POST upload rejected");
+                MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeUnsigned);
+                throw new S3Exception(new Error(ErrorCode.AccessDenied));
+            }
+
+            if (String.IsNullOrEmpty(policy))
+            {
+                // Amazon S3 answers a signature without a policy with 500 InternalError; S3Server refuses it.
+                _Settings.Logger?.Invoke(_Header + "POST upload carries a signature but no policy");
+                MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeUnsigned);
+                throw new S3Exception(new Error(ErrorCode.AccessDenied));
+            }
+
+            string expected;
+            string provided;
+
+            if (!String.IsNullOrEmpty(v4Signature) || !String.IsNullOrEmpty(algorithm) || !String.IsNullOrEmpty(credential))
+            {
+                string[] scope = (credential ?? "").Split('/');
+                if (!String.Equals(algorithm, "AWS4-HMAC-SHA256", StringComparison.Ordinal)
+                    || scope.Length != 5
+                    || String.IsNullOrEmpty(v4Signature))
+                {
+                    _Settings.Logger?.Invoke(_Header + "POST upload has incomplete or unsupported SigV4 fields");
+                    MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeUnsupported);
+                    throw new S3Exception(new Error(ErrorCode.AccessDenied));
+                }
+
+                s3ctx.Request.SignatureVersion = S3SignatureVersion.Version4;
+                s3ctx.Request.AccessKey = scope[0];
+                s3ctx.Request.Region = scope[2];
+                s3ctx.Request.Signature = v4Signature;
+
+                string secretKey = PostSecretKey(s3ctx);
+                byte[] signingKey = HmacSha256(Encoding.UTF8.GetBytes("AWS4" + secretKey), scope[1]);
+                signingKey = HmacSha256(signingKey, scope[2]);
+                signingKey = HmacSha256(signingKey, scope[3]);
+                signingKey = HmacSha256(signingKey, scope[4]);
+                expected = BitConverter.ToString(HmacSha256(signingKey, policy)).Replace("-", "").ToLowerInvariant();
+                provided = v4Signature.ToLowerInvariant();
+            }
+            else
+            {
+                if (!_Settings.EnableSignatureV2)
+                {
+                    _Settings.Logger?.Invoke(_Header + "v2 POST upload signature rejected because EnableSignatureV2 is false");
+                    MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeUnsupported);
+                    throw new S3Exception(new Error(ErrorCode.AccessDenied));
+                }
+
+                s3ctx.Request.SignatureVersion = S3SignatureVersion.Version2;
+                s3ctx.Request.AccessKey = v2AccessKey;
+                s3ctx.Request.Signature = v2Signature;
+
+                string secretKey = PostSecretKey(s3ctx);
+                using (HMACSHA1 hmac = new HMACSHA1(Encoding.UTF8.GetBytes(secretKey)))
+                {
+                    expected = Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(policy)));
+                }
+
+                provided = v2Signature ?? "";
+            }
+
+            if (!SignaturesMatch(expected, provided))
+            {
+                _Settings.Logger?.Invoke(_Header + "invalid POST upload policy signature");
+                MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeMismatch);
+                throw new S3Exception(new Error(ErrorCode.SignatureDoesNotMatch));
+            }
+
+            s3ctx.Request.PostPolicy = PostPolicy.Parse(policy);
+        }
+
+        private string PostSecretKey(S3Context s3ctx)
+        {
+            string secretKey = String.IsNullOrEmpty(s3ctx.Request.AccessKey) ? null : Service.GetSecretKey(s3ctx);
+            if (String.IsNullOrEmpty(secretKey))
+            {
+                _Settings.Logger?.Invoke(_Header + "unable to retrieve secret key for POST upload");
+                MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeUnknownKey);
+                throw new S3Exception(new Error(ErrorCode.AccessDenied));
+            }
+
+            return secretKey;
+        }
+
+        private static byte[] HmacSha256(byte[] key, string data)
+        {
+            using (HMACSHA256 hmac = new HMACSHA256(key))
+            {
+                return hmac.ComputeHash(Encoding.UTF8.GetBytes(data));
+            }
+        }
+
+        private async Task SendPostResponse(S3Context s3ctx, PostObjectResult result)
+        {
+            string bucket = s3ctx.Request.Bucket;
+            string key = s3ctx.Request.Key;
+            string location = result.Location ?? DefaultPostLocation(s3ctx);
+
+            if (!String.IsNullOrEmpty(result.ETag)) s3ctx.Response.Headers.Add(Constants.HeaderETag, result.ETag);
+            if (!String.IsNullOrEmpty(result.VersionId)) s3ctx.Response.Headers.Add("x-amz-version-id", result.VersionId);
+
+            string redirect = s3ctx.Request.PostFields["success_action_redirect"];
+            if (!String.IsNullOrEmpty(redirect))
+            {
+                string target = redirect
+                    + (redirect.IndexOf('?') >= 0 ? "&" : "?")
+                    + "bucket=" + Uri.EscapeDataString(bucket ?? "")
+                    + "&key=" + Uri.EscapeDataString(key ?? "")
+                    + "&etag=" + Uri.EscapeDataString(result.ETag ?? "");
+                s3ctx.Response.Headers.Add("Location", target);
+                s3ctx.Response.StatusCode = 303;
+                await s3ctx.Response.Send().ConfigureAwait(false);
+                return;
+            }
+
+            s3ctx.Response.Headers.Add("Location", location);
+            string status = s3ctx.Request.PostFields["success_action_status"];
+
+            if (status == "201")
+            {
+                PostResponse body = new PostResponse();
+                body.Location = location;
+                body.Bucket = bucket;
+                body.Key = key;
+                body.ETag = result.ETag;
+                s3ctx.Response.StatusCode = 201;
+                s3ctx.Response.ContentType = Constants.ContentTypeXml;
+                await s3ctx.Response.Send(SerializationHelper.SerializeXml(body)).ConfigureAwait(false);
+            }
+            else
+            {
+                s3ctx.Response.StatusCode = status == "200" ? 200 : 204;
+                await s3ctx.Response.Send().ConfigureAwait(false);
+            }
+        }
+
+        private string DefaultPostLocation(S3Context s3ctx)
+        {
+            string scheme = _Settings.Webserver.Ssl.Enable ? "https" : "http";
+            string host = s3ctx.Request.Host;
+            if (String.IsNullOrEmpty(host)) host = s3ctx.Request.Hostname;
+
+            string path = "/";
+            if (s3ctx.Request.RequestStyle != S3RequestStyle.VirtualHostedStyle) path += s3ctx.Request.Bucket + "/";
+            return scheme + "://" + host + path + Uri.EscapeDataString(s3ctx.Request.Key ?? "");
         }
 
         private static void AddRestoreHeader(NameValueCollection headers, RestoreStatus status)

@@ -160,6 +160,8 @@
                         return "The requested partnumber is not satisfiable";
                     case ErrorCode.OwnershipControlsNotFoundError:
                         return "The bucket ownership controls were not found";
+                    case ErrorCode.MaxPostPreDataLengthExceeded:
+                        return "Your POST request fields preceeding the upload file was too large.";
                     case ErrorCode.NotSignedUp:
                         return "Your account is not signed up for the Amazon S3 service.";
                     case ErrorCode.ObjectAlreadyInActiveTierError:
@@ -310,6 +312,13 @@
         /// </summary>
         [XmlElement(ElementName = "ResourceType")]
         public string ResourceType { get; set; } = null;
+
+        /// <summary>
+        /// The largest number of bytes accepted before the file part of a POST upload, as Amazon S3 includes for
+        /// MaxPostPreDataLengthExceeded.  Omitted when null.
+        /// </summary>
+        [XmlElement(ElementName = "MaxPostPreDataLengthBytes")]
+        public long? MaxPostPreDataLengthBytes { get; set; } = null;
 
         /// <summary>
         /// Unique identifier for the request.
@@ -471,6 +480,8 @@
                         return 416;
                     case ErrorCode.OwnershipControlsNotFoundError:
                         return 404;
+                    case ErrorCode.MaxPostPreDataLengthExceeded:
+                        return 400;
                     case ErrorCode.NotSignedUp:
                         return 403;
                     case ErrorCode.ObjectAlreadyInActiveTierError:
@@ -674,6 +685,15 @@
         public bool ShouldSerializeResourceType()
         {
             return !String.IsNullOrEmpty(ResourceType);
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializeMaxPostPreDataLengthBytes()
+        {
+            return MaxPostPreDataLengthBytes != null;
         }
 
         /// <summary>
