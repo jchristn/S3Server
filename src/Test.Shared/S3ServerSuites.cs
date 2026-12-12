@@ -62,7 +62,8 @@
                     new RunnerSuiteSource("RequestParsingFixes", "Request parsing fixes", RequestParsingFixTests.RunAllAsync),
                     new RunnerSuiteSource("ResponseFixes", "Response fixes", ResponseFixTests.RunAllAsync),
                     new RunnerSuiteSource("ResponseStreamDisposal", "Response stream disposal", ResponseStreamDisposalTests.RunAllAsync),
-                    new RunnerSuiteSource("ChunkedRequestBody", "Chunked request bodies", ChunkedRequestBodyTests.RunAllAsync)));
+                    new RunnerSuiteSource("ChunkedRequestBody", "Chunked request bodies", ChunkedRequestBodyTests.RunAllAsync),
+                    new RunnerSuiteSource("ListBucketsPaging", "ListBuckets paging", ListBucketsPagingTests.RunAllAsync)));
         }
 
         /// <summary>

@@ -19,6 +19,9 @@ Added
 - `S3Request.Trailers`: the trailing headers of an `aws-chunked` body (for example `x-amz-checksum-crc32`), filled once `ReadChunk()` returns the final chunk
 - `S3Request.ReadChunk(CancellationToken)`
 - `S3Request.Chunked` keeps its meaning (either layer) and now also turns on for `Content-Encoding: aws-chunked`
+- ListBuckets paging and filtering: `S3Request.MaxBuckets` (`max-buckets`, 1 to 10000) and `S3Request.BucketRegion` (`bucket-region`); `S3Request.ContinuationToken` and `S3Request.Prefix` are now documented for ListBuckets too. An invalid `max-buckets` is answered with Amazon S3's `400 InvalidArgument` before the callback runs; an empty value is ignored, as on Amazon S3
+- `ListAllMyBucketsResult.Prefix` and `ListAllMyBucketsResult.ContinuationToken`, serialized after `Buckets` in Amazon S3's order and omitted when null
+- `Bucket.BucketRegion` and `Bucket.BucketArn`, serialized after `CreationDate` and omitted when null
 
 ## Current Version
 

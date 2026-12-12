@@ -307,9 +307,36 @@
         }
 
         /// <summary>
-        /// Continuation token.
+        /// Continuation token from the continuation-token querystring parameter (ListObjectsV2 and ListBuckets), URL-decoded.
+        /// Null when not supplied.  The token is opaque to S3Server: the callback that issued it decides whether it is valid
+        /// (Amazon S3 answers an invalid ListBuckets token with 400 InvalidArgument, "The continuation token provided is incorrect").
         /// </summary>
         public string ContinuationToken { get; set; } = null;
+
+        /// <summary>
+        /// Maximum number of buckets a ListBuckets response may contain, from the max-buckets querystring parameter.
+        /// Null when not supplied, in which case Amazon S3 returns every bucket.  Minimum value is 1, maximum is 10000;
+        /// S3Server rejects other values on ListBuckets with 400 InvalidArgument before any callback runs.
+        /// </summary>
+        public int? MaxBuckets
+        {
+            get
+            {
+                return _MaxBuckets;
+            }
+            set
+            {
+                if (value != null && (value.Value < 1 || value.Value > 10000)) throw new ArgumentOutOfRangeException(nameof(MaxBuckets));
+                _MaxBuckets = value;
+            }
+        }
+
+        /// <summary>
+        /// Region filter for ListBuckets, from the bucket-region querystring parameter, URL-decoded.  Null when not supplied.
+        /// The callback returns only buckets in this region.  S3Server does not validate region names
+        /// (Amazon S3 answers an unknown region with 400 InvalidArgument, "Argument value {region} is not a valid AWS Region").
+        /// </summary>
+        public string BucketRegion { get; set; } = null;
 
         /// <summary>
         /// Key marker from the key-marker querystring parameter (ListObjectVersions and ListMultipartUploads), URL-decoded.
@@ -735,6 +762,7 @@
         private int _PartNumber = 1;
         private int _PartNumberMarker = 0;
         private int _MaxUploads = 1000;
+        private int? _MaxBuckets = null;
         private bool _CopySourceHeaderPresent = false;
         private long? _RangeStart = null;
         private long? _RangeEnd = null;
@@ -1062,6 +1090,13 @@
                     MaxUploads = maxUploads;
                 }
 
+                if (TryRetrieveQueryInt(out int maxBuckets, "max-buckets") && maxBuckets >= 1 && maxBuckets <= 10000)
+                {
+                    MaxBuckets = maxBuckets;
+                }
+
+                BucketRegion = RetrieveQueryValue("bucket-region");
+
                 KeyMarker = RetrieveQueryValue("key-marker");
                 VersionIdMarker = RetrieveQueryValue("version-id-marker");
                 UploadIdMarker = RetrieveQueryValue("upload-id-marker");
@@ -1227,6 +1262,10 @@
         {
             switch (RequestType)
             {
+                case S3RequestType.ListBuckets:
+                    ValidateMaxBuckets();
+                    break;
+
                 // Amazon S3 words the negative-value error differently per operation; these match it exactly.
                 case S3RequestType.BucketRead:
                     ValidateInt("max-keys", "maxKeys", "Argument maxKeys must be an integer between 0 and 2147483647", true, "max-keys");
@@ -1274,6 +1313,23 @@
             }
 
             throw InvalidArgument("Provided " + name + " not an integer or within integer range", name, raw);
+        }
+
+        private void ValidateMaxBuckets()
+        {
+            // Recorded from Amazon S3: an empty value is ignored; a non-integer and an out-of-range integer get different messages.
+            string raw = RetrieveQueryValue("max-buckets");
+            if (String.IsNullOrEmpty(raw)) return;
+
+            if (!Int64.TryParse(raw, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long parsed)
+                || parsed < Int32.MinValue
+                || parsed > Int32.MaxValue)
+            {
+                throw InvalidArgument("Provided max-buckets not an integer or within integer range", "max-buckets", raw);
+            }
+
+            if (parsed < 1 || parsed > 10000)
+                throw InvalidArgument("Argument max-buckets must be an integer between 1 and 10000", "max-buckets", raw);
         }
 
         private void ValidatePartNumber()

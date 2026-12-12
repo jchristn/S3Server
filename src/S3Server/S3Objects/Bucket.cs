@@ -14,18 +14,31 @@
         /// <summary>
         /// The name of the bucket.
         /// </summary>
-        [XmlElement(ElementName = "Name", IsNullable = true)]
+        [XmlElement(ElementName = "Name", IsNullable = true, Order = 1)]
         public string Name { get; set; } = null;
 
         /// <summary>
         /// The timestamp from bucket creation.
         /// </summary>
-        [XmlElement(ElementName = "CreationDate")]
+        [XmlElement(ElementName = "CreationDate", Order = 2)]
         public DateTime CreationDate
         {
             get => _CreationDate;
             set => _CreationDate = DateTime.SpecifyKind(value, DateTimeKind.Utc);
         }
+
+        /// <summary>
+        /// The region the bucket is in, for example us-west-1, as Amazon S3 returns in ListBuckets.  Omitted when null.
+        /// </summary>
+        [XmlElement(ElementName = "BucketRegion", Order = 3)]
+        public string BucketRegion { get; set; } = null;
+
+        /// <summary>
+        /// The Amazon Resource Name of the bucket, for example arn:aws:s3:::my-bucket, as Amazon S3 returns in ListBuckets.
+        /// Omitted when null.
+        /// </summary>
+        [XmlElement(ElementName = "BucketArn", Order = 4)]
+        public string BucketArn { get; set; } = null;
 
         #endregion
 
@@ -60,6 +73,24 @@
         #endregion
 
         #region Public-Methods
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializeBucketRegion()
+        {
+            return !String.IsNullOrEmpty(BucketRegion);
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializeBucketArn()
+        {
+            return !String.IsNullOrEmpty(BucketArn);
+        }
 
         #endregion
 
