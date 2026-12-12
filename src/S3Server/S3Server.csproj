@@ -2,13 +2,13 @@
 
 	<PropertyGroup>
 		<TargetFrameworks>netstandard2.1;net8.0;net10.0</TargetFrameworks>
-		<Version>8.1.2</Version>
+		<Version>8.1.3</Version>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>
 		<Authors>Joel Christner</Authors>
 		<Description>Emulated Amazon Web Services (AWS) Simple Storage Service (S3) server-side interface.</Description>
 		<Copyright>(c)2026 Joel Christner</Copyright>
-		<PackageReleaseNotes>Dependency refresh: Watson 7.2.2 and System.Diagnostics.DiagnosticSource 10.0.12 (netstandard2.1). No public API or behavior changes. v8.1.0 added built-in metrics and traces (Meter and ActivitySource named S3Server); see TELEMETRY.md.</PackageReleaseNotes>
+		<PackageReleaseNotes>Fix: the stream returned by Object.Read and Object.ReadRange is now always disposed, including for zero-byte objects, failed sends, client disconnects, and rejected ranges. Previously it leaked in those cases, along with any lock or file handle it held. No public API changes.</PackageReleaseNotes>
 		<PackageTags>aws s3 storage rest interface server less3 minio ceph view opentelemetry telemetry metrics tracing</PackageTags>
 		<PackageProjectUrl>https://github.com/jchristn/S3Server</PackageProjectUrl>
 		<RepositoryUrl>https://github.com/jchristn/S3Server</RepositoryUrl>

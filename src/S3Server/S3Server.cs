@@ -954,6 +954,7 @@
                                     if (isSuffixRange && s3obj.TotalSize == null)
                                     {
                                         _Settings.Logger?.Invoke(_Header + "Object.ReadRange did not set S3Object.TotalSize for suffix range; unable to compute Content-Range");
+                                        s3obj.Dispose();
                                         throw new S3Exception(new Error(ErrorCode.InternalError));
                                     }
 
@@ -968,6 +969,7 @@
                                         {
                                             Error rangeError = new Error(ErrorCode.InvalidRange);
                                             rangeError.ActualObjectSize = s3obj.TotalSize.Value;
+                                            s3obj.Dispose();
                                             throw new S3Exception(rangeError);
                                         }
                                     }

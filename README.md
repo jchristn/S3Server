@@ -1054,6 +1054,10 @@ Have a feature request or found an issue? Please [file an issue on GitHub](https
 
 Refer to [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
 
+## New in v8.1.3
+
+- Fix: the stream returned by `Object.Read` and `Object.ReadRange` is always disposed once the request ends, including for zero-byte objects, client disconnects, failed sends, and rejected ranges. Callbacks can rely on disposal to release locks and file handles
+
 ## New in v8.1.1
 
 - Dependency refresh: Watson 7.2.2, System.Diagnostics.DiagnosticSource 10.0.12 (`netstandard2.1` only), and updated test tooling. No public API or behavior changes

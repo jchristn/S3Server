@@ -240,25 +240,35 @@
 
         /// <summary>
         /// Send the response with the supplied stream to the requestor and close the connection.
+        /// The stream is always disposed, including when the content length is zero, sending fails, or the requestor disconnects.
         /// </summary>
         /// <param name="contentLength">Content length.</param>
-        /// <param name="stream">Stream containing data.</param>
+        /// <param name="stream">Stream containing data.  Disposed by this method.</param>
         /// <returns>True if successful.</returns>
         public async Task<bool> Send(long contentLength, Stream stream)
         {
-            if (ChunkedTransfer) throw new IOException("Responses with chunked transfer-encoding enabled require use of SendChunk() and SendFinalChunk().");
-
-            ContentLength = contentLength;
-
-            SetResponseHeaders();
-
-            if (stream != null && ContentLength > 0)
+            try
             {
-                return await SendToClient(ContentLength, stream).ConfigureAwait(false);
+                if (ChunkedTransfer) throw new IOException("Responses with chunked transfer-encoding enabled require use of SendChunk() and SendFinalChunk().");
+
+                ContentLength = contentLength;
+
+                SetResponseHeaders();
+
+                if (stream != null && ContentLength > 0)
+                {
+                    return await SendToClient(ContentLength, stream).ConfigureAwait(false);
+                }
+                else
+                {
+                    return await SendToClient().ConfigureAwait(false);
+                }
             }
-            else
+            finally
             {
-                return await SendToClient().ConfigureAwait(false);
+                // Watson disposes the stream only after sending all of it.  Applications release locks and file
+                // handles on disposal, so do it however the send ends; disposing a stream twice is harmless.
+                stream?.Dispose();
             }
         }
 

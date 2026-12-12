@@ -2,6 +2,20 @@
 
 ## Current Version
 
+v8.1.3
+
+Fixes a stream leak. No public API is removed or changed.
+
+- Fix: S3Server now always disposes the `S3Object.Data` stream returned by `Object.Read` and `Object.ReadRange`, and any stream passed to `S3Response.Send(long, Stream)`. Previously the stream was disposed only after a complete, non-empty response, so it leaked, along with any lock or file handle released on its disposal, when:
+  - the object or range was zero bytes long
+  - the client disconnected, or reading the stream failed, partway through the response
+  - S3Server rejected the range after the callback returned (`InvalidRange`, or a suffix range without `S3Object.TotalSize`)
+- Tests: new `ResponseStreamDisposal` cases cover each of these outcomes
+
+v8.1.2
+
+NuGet packaging fixes. No code changes.
+
 v8.1.1
 
 Dependency refresh. No public API is removed or changed, and no response behavior changes.
