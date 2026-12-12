@@ -90,7 +90,8 @@
         #region Public-Methods
 
         /// <summary>
-        /// Dispose.
+        /// Dispose.  Disposes the HTTP response data stream, if any.  The request body stream (Http.Request.Data and
+        /// Request.Data) is left to the webserver, which owns the connection it reads from.
         /// </summary>
         public void Dispose()
         {
@@ -112,14 +113,11 @@
 
             if (disposing)
             {
-                if (Http != null)
-                {
-                    if (Http.Request.Data != null)
-                        Http.Request.Data.Dispose();
-
-                    if (Http.Response.Data != null)
-                        Http.Response.Data.Dispose();
-                }
+                // The request body stream is not disposed: the webserver owns it, and for an HTTP/1.1 request it reads
+                // from the connection, which must stay open for the response (including an error response sent after
+                // this context is disposed) and for the next request on a kept-alive connection.
+                if (Http != null && Http.Response != null && Http.Response.Data != null)
+                    Http.Response.Data.Dispose();
             }
 
             _Disposed = true;

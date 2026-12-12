@@ -1153,10 +1153,7 @@
                         case S3RequestType.ObjectWrite:
                             if (Object.Write != null)
                             {
-                                long effectiveContentLength = s3ctx.Request.ContentLength;
-                                string decodedLenStr = s3ctx.Request.RetrieveHeaderValue("x-amz-decoded-content-length");
-                                if (!String.IsNullOrEmpty(decodedLenStr) && Int64.TryParse(decodedLenStr, out long decodedLen))
-                                    effectiveContentLength = decodedLen;
+                                long effectiveContentLength = s3ctx.Request.DecodedContentLength ?? s3ctx.Request.ContentLength;
 
                                 if (effectiveContentLength > _Settings.OperationLimits.MaxPutObjectSize)
                                 {
@@ -1165,7 +1162,15 @@
                                     return;
                                 }
 
+                                // A Transfer-Encoding: chunked body without x-amz-decoded-content-length declares no length,
+                                // so the limit is enforced while the application reads it.
+                                if (s3ctx.Request.DecodedContentLength == null)
+                                    s3ctx.Request.LimitChunkedBody(_Settings.OperationLimits.MaxPutObjectSize);
+
                                 await InvokeCallbackAsync(s3ctx, "Object.Write", () => Object.Write(s3ctx)).ConfigureAwait(false);
+                                if (s3ctx.Request.DecodedContentLength == null && s3ctx.Request.ChunkedBytesRead != null)
+                                    effectiveContentLength = s3ctx.Request.ChunkedBytesRead.Value;
+
                                 rt?.RecordObjectSize(effectiveContentLength);
                                 s3ctx.Response.StatusCode = 200;
                                 s3ctx.Response.ContentType = Constants.ContentTypeText;
@@ -1316,9 +1321,13 @@
 
                 if (s3ctx != null)
                 {
-                    s3ctx.Response.StatusCode = s3e.HttpStatusCode;
+                    Error s3Error = s3e.Error ?? new Error(ErrorCode.InternalError);
+                    if (s3Error.Code == ErrorCode.InternalError && s3ctx.Request.BodyError != null)
+                        s3Error = s3ctx.Request.BodyError.Error;
+
+                    s3ctx.Response.StatusCode = s3Error.HttpStatusCode;
                     s3ctx.Response.ContentType = Constants.ContentTypeXml;
-                    await s3ctx.Response.Send(s3e.Error ?? new Error(ErrorCode.InternalError)).ConfigureAwait(false);
+                    await s3ctx.Response.Send(s3Error).ConfigureAwait(false);
                 }
                 else
                 {
@@ -1334,7 +1343,16 @@
                 _Settings.Logger?.Invoke(_Header + "exception:" + Environment.NewLine + e.ToString());
                 rt?.MarkException(e, S3ServerTelemetryNames.StageInternal);
 
-                if (s3ctx != null)
+                if (s3ctx != null && s3ctx.Request.BodyError != null)
+                {
+                    // Reading the request body failed (truncated or malformed chunked framing, or over a size limit):
+                    // a client error, not a server one.
+                    Error bodyError = s3ctx.Request.BodyError.Error;
+                    s3ctx.Response.StatusCode = bodyError.HttpStatusCode;
+                    s3ctx.Response.ContentType = Constants.ContentTypeXml;
+                    await s3ctx.Response.Send(bodyError).ConfigureAwait(false);
+                }
+                else if (s3ctx != null)
                 {
                     s3ctx.Response.StatusCode = 500;
                     s3ctx.Response.ContentType = Constants.ContentTypeXml;

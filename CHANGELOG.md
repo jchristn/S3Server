@@ -1,5 +1,25 @@
 # Change Log
 
+## Unreleased
+
+Fixed
+
+- Request bodies sent with HTTP/1.1 `Transfer-Encoding: chunked` reach the application without their HTTP framing. `S3Request.Data` is now the entity body on every protocol, as documented: it returns the body, returns 0 after the terminal chunk (so the response is no longer held until the client gives up), and throws `IOException` if the connection ends or the framing breaks first. Previously `Data` was the raw connection stream for these requests, so an application that streamed it stored the framing (`d\r\nhello chunked\r\n0\r\n\r\n`) and never saw the end of the body
+- `ReadChunk()` returns the innermost chunk layer: for an `aws-chunked` body sent inside HTTP chunking (the AWS SDK for JavaScript v3 sends a stream `Body` this way), it now returns the `aws-chunked` frames rather than HTTP chunks whose data was still `aws-chunked` framing. Single-layer bodies return the same chunks as before
+- `S3Context.Dispose` no longer disposes the request body stream (`Http.Request.Data`). For a chunked request that stream is the connection, and the context is disposed before the error response of a failed callback is sent, so the client got no answer at all. The webserver owns the stream
+- A chunked body without `x-amz-decoded-content-length` is now held to `OperationLimits.MaxPutObjectSize` while the application reads it (`400 EntityTooLarge`); before, its `Content-Length` of 0 always passed the check
+- A chunked body that is truncated or malformed while the application reads it is answered with `400 IncompleteBody`, not `500 InternalError`
+- S3Server no longer sets the webserver's `ChunkedTransfer` flag on Content-Length streaming-signature uploads, which made the webserver treat their body as never complete
+
+Added
+
+- `S3Request.TransferChunked`: the request used HTTP/1.1 `Transfer-Encoding: chunked`
+- `S3Request.AwsChunked`: the body is `aws-chunked` (`Content-Encoding: aws-chunked`, or `x-amz-content-sha256` starting with `STREAMING-`)
+- `S3Request.DecodedContentLength`: `x-amz-decoded-content-length`, parsed
+- `S3Request.Trailers`: the trailing headers of an `aws-chunked` body (for example `x-amz-checksum-crc32`), filled once `ReadChunk()` returns the final chunk
+- `S3Request.ReadChunk(CancellationToken)`
+- `S3Request.Chunked` keeps its meaning (either layer) and now also turns on for `Content-Encoding: aws-chunked`
+
 ## Current Version
 
 v8.1.5

@@ -2,11 +2,13 @@
 {
     using System;
     using System.Collections.Generic;
+    using System.Collections.Specialized;
     using System.Globalization;
     using System.IO;
     using System.Linq;
     using System.Net;
     using System.Text.Json.Serialization;
+    using System.Threading;
     using System.Threading.Tasks;
     using PrettyId;
     using S3ServerLibrary.S3Objects;
@@ -40,9 +42,39 @@
         public S3RequestType RequestType { get; private set; } = S3RequestType.Unknown;
 
         /// <summary>
-        /// Indicates if chunked transfer-encoding is in use.
+        /// Indicates if the body uses either chunk layer: HTTP <c>Transfer-Encoding: chunked</c> (see TransferChunked),
+        /// or the <c>aws-chunked</c> content encoding of a streaming signature (see AwsChunked).  Kept for compatibility;
+        /// use TransferChunked and AwsChunked to tell the layers apart.  Default is false.
         /// </summary>
         public bool Chunked { get; set; } = false;
+
+        /// <summary>
+        /// Indicates if the request was sent with HTTP/1.1 <c>Transfer-Encoding: chunked</c>.
+        /// When true, S3Server removes the HTTP chunk framing: Data returns the entity body, and reading it to the end
+        /// consumes the terminal chunk so the connection can be kept alive.  Always false for HTTP/2 and HTTP/3, whose
+        /// bodies have no chunk framing.  Default is false.
+        /// </summary>
+        public bool TransferChunked { get; private set; } = false;
+
+        /// <summary>
+        /// Indicates if the entity body is <c>aws-chunked</c>: the Content-Encoding header contains <c>aws-chunked</c>, or
+        /// x-amz-content-sha256 starts with <c>STREAMING-</c>.  S3Server does not decode or verify aws-chunked framing in
+        /// Data; read the frames with ReadChunk (which also fills Trailers), or decode Data yourself.  Default is false.
+        /// </summary>
+        public bool AwsChunked { get; private set; } = false;
+
+        /// <summary>
+        /// Length of the decoded payload from the x-amz-decoded-content-length header, the size of the object an
+        /// aws-chunked upload carries.  Null when the header is absent or is not a non-negative integer.
+        /// </summary>
+        public long? DecodedContentLength { get; private set; } = null;
+
+        /// <summary>
+        /// Trailing headers of an aws-chunked body (for example <c>x-amz-checksum-crc32</c> and
+        /// <c>x-amz-trailer-signature</c>), keyed case-insensitively.  Empty until ReadChunk has returned the final chunk.
+        /// Never null.  Not thread-safe.
+        /// </summary>
+        public NameValueCollection Trailers { get; private set; } = new NameValueCollection(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// AWS region.
@@ -649,7 +681,12 @@
         }
 
         /// <summary>
-        /// Stream containing the request body.
+        /// Stream containing the request's entity body, on every protocol.  For an HTTP/1.1 request sent with
+        /// <c>Transfer-Encoding: chunked</c> the HTTP chunk framing is removed: the stream returns the body and then 0
+        /// after the terminal chunk, and throws IOException if the connection ends or the framing breaks before it.  An
+        /// aws-chunked body (AwsChunked) is returned with its aws-chunked framing, which the application decodes, or reads
+        /// frame by frame with ReadChunk.  Forward-only; read it once, and do not mix it with ReadChunk.
+        /// S3Server does not dispose this stream; the webserver owns the connection it reads from.
         /// </summary>
         [JsonIgnore]
         public Stream Data { get; private set; } = null;
@@ -706,6 +743,8 @@
         private long? _CopySourceRangeEnd = null;
 
         private Func<string, string> _FindMatchingBaseDomain = null;
+        private HttpChunkedRequestStream _ChunkedBody = null;
+        private S3Exception _BodyError = null;
 
         #endregion
 
@@ -852,12 +891,99 @@
         }
 
         /// <summary>
-        /// Read a chunk from the request body.
+        /// Read the next chunk of the request body, from the innermost chunk layer the application has not been given
+        /// decoded.  For an aws-chunked body (AwsChunked), this is the next aws-chunked frame, read from the de-framed
+        /// body, whether or not the request also used <c>Transfer-Encoding: chunked</c>; Chunk.Metadata holds the text after
+        /// ';' (for example <c>chunk-signature=...</c>), and after the final frame Trailers holds the trailing headers.
+        /// Otherwise, for a <c>Transfer-Encoding: chunked</c> body, this is the next HTTP chunk.
+        /// Continue until Chunk.IsFinal is true.  Do not mix with reading Data.  Not thread-safe.
         /// </summary>
         /// <returns>Chunk.</returns>
-        public async Task<Chunk> ReadChunk()
+        /// <exception cref="IOException">The body ended or its framing broke before the final chunk.</exception>
+        /// <exception cref="S3Exception">The body exceeded a size limit S3Server enforces (EntityTooLarge).</exception>
+        public Task<Chunk> ReadChunk()
         {
-            return await _HttpRequest.ReadChunk().ConfigureAwait(false);
+            return ReadChunk(CancellationToken.None);
+        }
+
+        /// <summary>
+        /// Read the next chunk of the request body.  See ReadChunk().
+        /// </summary>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>Chunk.</returns>
+        /// <exception cref="IOException">The body ended or its framing broke before the final chunk.</exception>
+        /// <exception cref="S3Exception">The body exceeded a size limit S3Server enforces (EntityTooLarge).</exception>
+        /// <exception cref="OperationCanceledException">The token was canceled.</exception>
+        public async Task<Chunk> ReadChunk(CancellationToken token)
+        {
+            if (_HttpRequest == null) throw new InvalidOperationException("HTTP context not supplied in the S3 request object.");
+
+            if (AwsChunked && Data != null)
+            {
+                try
+                {
+                    Chunk awsChunk = await AwsChunkReader.ReadAsync(Data, Trailers, token).ConfigureAwait(false);
+
+                    // Consume the HTTP terminal chunk behind the final aws-chunked frame, so the webserver sees a complete
+                    // body and can keep the connection alive.
+                    if (awsChunk.IsFinal && _ChunkedBody != null)
+                    {
+                        byte[] drain = new byte[256];
+                        while (await _ChunkedBody.ReadAsync(drain, 0, drain.Length, token).ConfigureAwait(false) > 0) { }
+                    }
+
+                    return awsChunk;
+                }
+                catch (IOException)
+                {
+                    if (_BodyError == null && (_ChunkedBody == null || _ChunkedBody.Failure == null))
+                        _BodyError = new S3Exception(new Error(ErrorCode.IncompleteBody));
+                    throw;
+                }
+            }
+
+            if (_ChunkedBody != null)
+                return await _ChunkedBody.ReadChunkAsync(token).ConfigureAwait(false);
+
+            return await _HttpRequest.ReadChunk(token).ConfigureAwait(false);
+        }
+
+        #endregion
+
+        #region Internal-Methods
+
+        /// <summary>
+        /// The error S3Server answers with when reading the body failed (a truncated or malformed chunked body, or one
+        /// over a size limit), or null.
+        /// </summary>
+        internal S3Exception BodyError
+        {
+            get
+            {
+                if (_ChunkedBody != null && _ChunkedBody.Failure != null) return _ChunkedBody.Failure;
+                return _BodyError;
+            }
+        }
+
+        /// <summary>
+        /// Number of de-framed body bytes read so far from a Transfer-Encoding: chunked body, or null for other bodies.
+        /// </summary>
+        internal long? ChunkedBytesRead
+        {
+            get
+            {
+                if (_ChunkedBody == null) return null;
+                return _ChunkedBody.BytesRead;
+            }
+        }
+
+        /// <summary>
+        /// Limit the number of bytes a Transfer-Encoding: chunked body may return.  No effect on other bodies.
+        /// </summary>
+        /// <param name="maxBytes">Maximum bytes.</param>
+        internal void LimitChunkedBody(long maxBytes)
+        {
+            if (_ChunkedBody != null) _ChunkedBody.MaxBytes = maxBytes;
         }
 
         #endregion
@@ -870,6 +996,9 @@
 
             #region Initialize
 
+            // Record the HTTP layer before anything else looks at the body: Watson hands an HTTP/1.1 chunked body over as the
+            // connection stream, framing included, and only its chunk reader removes the framing.
+            TransferChunked = _HttpRequest.ChunkedTransfer && HeaderContainsToken("transfer-encoding", "chunked");
             Chunked = _HttpRequest.ChunkedTransfer;
             Region = null;
             Hostname = _HttpRequest.Destination.Hostname;
@@ -879,7 +1008,16 @@
             Key = null;
             Authorization = null;
             AccessKey = null;
-            Data = _HttpRequest.Data;
+
+            if (TransferChunked && _HttpRequest.Data != null)
+            {
+                _ChunkedBody = new HttpChunkedRequestStream(_HttpRequest);
+                Data = _ChunkedBody;
+            }
+            else
+            {
+                Data = _HttpRequest.Data;
+            }
 
             #endregion
 
@@ -1012,12 +1150,27 @@
                     ContentSha256 = RetrieveHeaderValue("x-amz-content-sha256");
                     if (!String.IsNullOrEmpty(ContentSha256))
                     {
+                        // The webserver's own ChunkedTransfer flag is left alone: setting it for a Content-Length body made
+                        // the webserver treat the body as never complete and close the connection after every response.
                         if (ContentSha256.IndexOf("streaming", StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
                             Chunked = true;
-                            _HttpRequest.ChunkedTransfer = true;
-                        }
+
+                        if (ContentSha256.StartsWith("STREAMING-", StringComparison.OrdinalIgnoreCase))
+                            AwsChunked = true;
                     }
+                }
+
+                if (HeaderContainsToken("content-encoding", "aws-chunked"))
+                {
+                    AwsChunked = true;
+                    Chunked = true;
+                }
+
+                string decodedLength = RetrieveHeaderValueIfExists("x-amz-decoded-content-length");
+                if (!String.IsNullOrEmpty(decodedLength)
+                    && Int64.TryParse(decodedLength.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out long decoded))
+                {
+                    DecodedContentLength = decoded;
                 }
 
                 if (HeaderExists("date"))
@@ -1400,6 +1553,21 @@
         {
             if (!HeaderExists(key)) return null;
             return RetrieveHeaderValue(key);
+        }
+
+        private bool HeaderContainsToken(string header, string token)
+        {
+            if (_HttpRequest == null || _HttpRequest.Headers == null) return false;
+
+            string value = RetrieveHeaderValueIfExists(header);
+            if (String.IsNullOrEmpty(value)) return false;
+
+            foreach (string part in value.Split(','))
+            {
+                if (String.Equals(part.Trim(), token, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+
+            return false;
         }
 
         internal static bool TryParseRangeHeader(string header, out long? start, out long? end, out long? suffixLength)
