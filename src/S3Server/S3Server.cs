@@ -854,7 +854,16 @@
                                     s3ctx.Response.Headers.Add(Constants.HeaderAcceptRanges, "bytes");
                                     AddRestoreHeader(s3ctx.Response.Headers, md.RestoreStatus);
 
-                                    if (headRange)
+                                    if (md.PartsCount != null)
+                                        s3ctx.Response.Headers.Add(Constants.HeaderMpPartsCount, md.PartsCount.Value.ToString(CultureInfo.InvariantCulture));
+
+                                    if (IsPartResponse(s3ctx.Request, md.ContentRangeStart, md.TotalSize, md.Size))
+                                    {
+                                        s3ctx.Response.Headers.Add("Content-Range", PartContentRange(md.ContentRangeStart.Value, md.Size, md.TotalSize.Value));
+                                        s3ctx.Response.StatusCode = 206;
+                                        s3ctx.Response.ContentLength = md.Size;
+                                    }
+                                    else if (headRange)
                                     {
                                         s3ctx.Response.Headers.Add("Content-Range", "bytes " + headStart + "-" + headEnd + "/" + md.Size);
                                         s3ctx.Response.StatusCode = 206;
@@ -892,7 +901,19 @@
                                     s3ctx.Response.Headers.Add(Constants.HeaderAcceptRanges, "bytes");
                                     AddRestoreHeader(s3ctx.Response.Headers, s3obj.RestoreStatus);
 
-                                    s3ctx.Response.StatusCode = 200;
+                                    if (s3obj.PartsCount != null)
+                                        s3ctx.Response.Headers.Add(Constants.HeaderMpPartsCount, s3obj.PartsCount.Value.ToString(CultureInfo.InvariantCulture));
+
+                                    if (IsPartResponse(s3ctx.Request, s3obj.ContentRangeStart, s3obj.TotalSize, s3obj.Size))
+                                    {
+                                        s3ctx.Response.Headers.Add("Content-Range", PartContentRange(s3obj.ContentRangeStart.Value, s3obj.Size, s3obj.TotalSize.Value));
+                                        s3ctx.Response.StatusCode = 206;
+                                    }
+                                    else
+                                    {
+                                        s3ctx.Response.StatusCode = 200;
+                                    }
+
                                     s3ctx.Response.ContentType = s3obj.ContentType;
                                     s3ctx.Response.ContentLength = s3obj.Size;
 
@@ -1524,6 +1545,25 @@
             return _Settings.Webserver != null
                 && _Settings.Webserver.IO != null
                 && _Settings.Webserver.IO.EnableKeepAlive;
+        }
+
+        /// <summary>
+        /// A GetObject or HeadObject that named a partNumber is answered with 206 and Content-Range when the callback
+        /// described where the part lies; an empty object (no bytes to describe) is a plain 200, as on Amazon S3.
+        /// </summary>
+        private static bool IsPartResponse(S3Request request, long? contentRangeStart, long? totalSize, long size)
+        {
+            return request.RequestedPartNumber != null
+                && contentRangeStart != null
+                && totalSize != null
+                && size > 0;
+        }
+
+        private static string PartContentRange(long start, long size, long totalSize)
+        {
+            return "bytes " + start.ToString(CultureInfo.InvariantCulture)
+                + "-" + (start + size - 1).ToString(CultureInfo.InvariantCulture)
+                + "/" + totalSize.ToString(CultureInfo.InvariantCulture);
         }
 
         private static bool TryResolveRange(S3Request request, long totalSize, out long start, out long end)

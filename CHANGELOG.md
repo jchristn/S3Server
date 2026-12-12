@@ -22,6 +22,9 @@ Added
 - ListBuckets paging and filtering: `S3Request.MaxBuckets` (`max-buckets`, 1 to 10000) and `S3Request.BucketRegion` (`bucket-region`); `S3Request.ContinuationToken` and `S3Request.Prefix` are now documented for ListBuckets too. An invalid `max-buckets` is answered with Amazon S3's `400 InvalidArgument` before the callback runs; an empty value is ignored, as on Amazon S3
 - `ListAllMyBucketsResult.Prefix` and `ListAllMyBucketsResult.ContinuationToken`, serialized after `Buckets` in Amazon S3's order and omitted when null
 - `Bucket.BucketRegion` and `Bucket.BucketArn`, serialized after `CreationDate` and omitted when null
+- Part reads (GetObject and HeadObject with `partNumber`): `S3Request.RequestedPartNumber` (null when absent, unlike `PartNumber`, which defaults to 1); `S3Object.PartsCount`, `S3Object.ContentRangeStart`, and on `ObjectMetadata` `PartsCount`, `ContentRangeStart` and `TotalSize` (not serialized). When the callback sets the part's offset and the object's total size, the response is `206` with `Content-Range`, and `x-amz-mp-parts-count` is sent when `PartsCount` is set, as Amazon S3 does
+- `ErrorCode.InvalidPartNumber` (`416`, "The requested partnumber is not satisfiable") with `Error.PartNumberRequested` (filled from the request when not set) and `Error.ActualPartCount`
+- `partNumber` together with a `Range` header on GetObject or HeadObject is answered with Amazon S3's `400 InvalidRequest` ("Cannot specify both Range header and partNumber query parameter") before any callback runs
 
 ## Current Version
 

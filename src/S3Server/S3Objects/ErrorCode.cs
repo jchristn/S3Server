@@ -607,6 +607,14 @@
         /// </summary>
         [EnumMember(Value = "NotModified")]
         [XmlEnum(Name = "NotModified")]
-        NotModified
+        NotModified,
+
+        /// <summary>
+        /// The requested part number is not satisfiable: it is past the object's last part.  Maps to HTTP 416.
+        /// Set Error.PartNumberRequested and Error.ActualPartCount, as Amazon S3 includes them.
+        /// </summary>
+        [EnumMember(Value = "InvalidPartNumber")]
+        [XmlEnum(Name = "InvalidPartNumber")]
+        InvalidPartNumber
     }
 }

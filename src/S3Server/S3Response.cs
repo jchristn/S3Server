@@ -443,6 +443,9 @@
 
             if (error.Code == ErrorCode.InvalidRange && String.IsNullOrEmpty(error.RangeRequested) && _S3Request.HeaderExists("range"))
                 error.RangeRequested = _S3Request.RetrieveHeaderValue("range");
+
+            if (error.Code == ErrorCode.InvalidPartNumber && error.PartNumberRequested == null)
+                error.PartNumberRequested = _S3Request.RequestedPartNumber;
         }
 
         #endregion

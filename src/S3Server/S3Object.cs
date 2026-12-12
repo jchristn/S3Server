@@ -99,6 +99,43 @@
         }
 
         /// <summary>
+        /// Number of parts the object was uploaded in, returned in the x-amz-mp-parts-count response header when set.
+        /// Amazon S3 sends it when a GetObject or HeadObject names a partNumber of an object uploaded in parts
+        /// (and not for an object uploaded in one request).  Null (the default) omits the header.  Minimum value is 1.
+        /// </summary>
+        public int? PartsCount
+        {
+            get
+            {
+                return _PartsCount;
+            }
+            set
+            {
+                if (value != null && value.Value < 1) throw new ArgumentOutOfRangeException(nameof(PartsCount));
+                _PartsCount = value;
+            }
+        }
+
+        /// <summary>
+        /// Offset in the full object of the first byte returned, for a GetObject or HeadObject that names a partNumber
+        /// (see S3Request.RequestedPartNumber).  When set together with TotalSize, and Size is greater than 0, S3Server
+        /// answers 206 with Content-Range 'bytes start-(start+Size-1)/TotalSize', as Amazon S3 does for a part read;
+        /// Size is the part's length.  Null (the default) sends a plain 200.  Minimum value is 0.
+        /// </summary>
+        public long? ContentRangeStart
+        {
+            get
+            {
+                return _ContentRangeStart;
+            }
+            set
+            {
+                if (value != null && value.Value < 0) throw new ArgumentOutOfRangeException(nameof(ContentRangeStart));
+                _ContentRangeStart = value;
+            }
+        }
+
+        /// <summary>
         /// The class of storage where the resource resides.
         /// Valid values are STANDARD, REDUCED_REDUNDANCY, GLACIER, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING, DEEP_ARCHIVE, OUTPOSTS.
         /// </summary>
@@ -210,6 +247,8 @@
         private byte[] _DataBytes = null;
         private long _Size = 0;
         private long? _TotalSize = null;
+        private int? _PartsCount = null;
+        private long? _ContentRangeStart = null;
         private string _ETag = null;
         private DateTime _LastModified = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
 

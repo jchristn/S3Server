@@ -122,7 +122,19 @@
         public string Marker { get; set; } = null;
 
         /// <summary>
-        /// Part number from a multipart upload.
+        /// The part a GetObject or HeadObject asks for, from the partNumber querystring parameter (1 to 10000).
+        /// Null when the parameter is absent.  The callback returns that part: set S3Object.Size (or ObjectMetadata.Size)
+        /// to the part's length, ContentRangeStart to its offset, TotalSize to the object's size, and PartsCount to the
+        /// number of parts, and S3Server answers 206 with Content-Range and x-amz-mp-parts-count, as Amazon S3 does.
+        /// For a part past the last one, throw S3Exception with ErrorCode.InvalidPartNumber (416) and set
+        /// Error.ActualPartCount.  An object uploaded in one request has one part.
+        /// S3Server rejects partNumber together with a Range header (400 InvalidRequest) before any callback runs.
+        /// </summary>
+        public int? RequestedPartNumber { get; private set; } = null;
+
+        /// <summary>
+        /// Part number from a multipart upload (UploadPart and UploadPartCopy), or the part a read asks for.
+        /// Defaults to 1 when the partNumber querystring parameter is absent; see RequestedPartNumber to tell the two apart.
         /// </summary>
         public int PartNumber
         {
@@ -1078,6 +1090,7 @@
                 if (TryRetrieveQueryInt(out int partNum, "partnumber", "partNumber", "PartNumber"))
                 {
                     PartNumber = partNum;
+                    if (partNum >= 1 && partNum <= 10000) RequestedPartNumber = partNum;
                 }
 
                 if (TryRetrieveQueryInt(out int partNumMarker, "part-number-marker", "partNumberMarker", "PartNumberMarker"))
@@ -1290,6 +1303,18 @@
                 case S3RequestType.ObjectRead:
                 case S3RequestType.ObjectReadRange:
                 case S3RequestType.ObjectExists:
+                    // Recorded from Amazon S3: any Range header with any partNumber value is rejected, before the part number
+                    // itself is validated and before conditional headers or the key's existence are considered.
+                    if (HeaderExists("range") && QuerystringExistsAny("partnumber", "partNumber", "PartNumber"))
+                    {
+                        Error both = new Error(ErrorCode.InvalidRequest);
+                        both.Message = "Cannot specify both Range header and partNumber query parameter";
+                        throw new S3Exception(both);
+                    }
+
+                    ValidatePartNumber();
+                    break;
+
                 case S3RequestType.ObjectUploadPart:
                 case S3RequestType.ObjectUploadPartCopy:
                     ValidatePartNumber();

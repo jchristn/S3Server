@@ -26,6 +26,19 @@ namespace Test.Shared.Tests
         /// <returns>Task.</returns>
         public static async Task RunAllAsync(TestRunner runner, S3TestServer server, CancellationToken token = default)
         {
+            Func<S3Context, Task<ListAllMyBucketsResult>> original = server.Server.Service.ListBuckets;
+            try
+            {
+                await RunCasesAsync(runner, server, token).ConfigureAwait(false);
+            }
+            finally
+            {
+                server.Server.Service.ListBuckets = original;
+            }
+        }
+
+        private static async Task RunCasesAsync(TestRunner runner, S3TestServer server, CancellationToken token)
+        {
             foreach (string[] c in new[]
             {
                 new[] { "1", "1" },

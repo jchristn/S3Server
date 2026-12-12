@@ -156,6 +156,8 @@
                         return "A header you provided implies functionality that is not implemented.";
                     case ErrorCode.NotModified:
                         return "Not Modified";
+                    case ErrorCode.InvalidPartNumber:
+                        return "The requested partnumber is not satisfiable";
                     case ErrorCode.NotSignedUp:
                         return "Your account is not signed up for the Amazon S3 service.";
                     case ErrorCode.ObjectAlreadyInActiveTierError:
@@ -279,6 +281,20 @@
                 _ActualObjectSize = value;
             }
         }
+
+        /// <summary>
+        /// The part number requested, as Amazon S3 includes for InvalidPartNumber.
+        /// Populated automatically from the request for InvalidPartNumber when not set.  Omitted when null.
+        /// </summary>
+        [XmlElement(ElementName = "PartNumberRequested")]
+        public int? PartNumberRequested { get; set; } = null;
+
+        /// <summary>
+        /// Number of parts in the object, as Amazon S3 includes for InvalidPartNumber (1 for an object uploaded in one request).
+        /// Omitted when null.
+        /// </summary>
+        [XmlElement(ElementName = "ActualPartCount")]
+        public int? ActualPartCount { get; set; } = null;
 
         /// <summary>
         /// Unique identifier for the request.
@@ -436,6 +452,8 @@
                         return 501;
                     case ErrorCode.NotModified:
                         return 304;
+                    case ErrorCode.InvalidPartNumber:
+                        return 416;
                     case ErrorCode.NotSignedUp:
                         return 403;
                     case ErrorCode.ObjectAlreadyInActiveTierError:
@@ -603,6 +621,24 @@
         public bool ShouldSerializeActualObjectSize()
         {
             return ActualObjectSize != null;
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializePartNumberRequested()
+        {
+            return PartNumberRequested != null;
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializeActualPartCount()
+        {
+            return ActualPartCount != null;
         }
 
         /// <summary>
