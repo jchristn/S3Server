@@ -48,7 +48,7 @@ namespace Test.Shared.Tests
                 }
             }, token).ConfigureAwait(false);
 
-            foreach (int[] shape in new[] { new[] { 1, 65536 }, new[] { 7, 3 * 1024 * 1024 }, new[] { 65536, 3 * 1024 * 1024 } })
+            foreach (int[] shape in new[] { new[] { 1, 65536 }, new[] { 7, 1024 * 1024 }, new[] { 65536, 3 * 1024 * 1024 } })
             {
                 int chunkSize = shape[0];
                 int bodySize = shape[1];

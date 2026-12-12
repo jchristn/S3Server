@@ -158,6 +158,8 @@
                         return "Not Modified";
                     case ErrorCode.InvalidPartNumber:
                         return "The requested partnumber is not satisfiable";
+                    case ErrorCode.OwnershipControlsNotFoundError:
+                        return "The bucket ownership controls were not found";
                     case ErrorCode.NotSignedUp:
                         return "Your account is not signed up for the Amazon S3 service.";
                     case ErrorCode.ObjectAlreadyInActiveTierError:
@@ -295,6 +297,19 @@
         /// </summary>
         [XmlElement(ElementName = "ActualPartCount")]
         public int? ActualPartCount { get; set; } = null;
+
+        /// <summary>
+        /// The HTTP method that is not allowed, as Amazon S3 includes for MethodNotAllowed.  Omitted when null or empty.
+        /// </summary>
+        [XmlElement(ElementName = "Method")]
+        public string Method { get; set; } = null;
+
+        /// <summary>
+        /// The kind of resource the method is not allowed on (for example CORS or VERSIONING), as Amazon S3 includes for
+        /// MethodNotAllowed.  Omitted when null or empty.
+        /// </summary>
+        [XmlElement(ElementName = "ResourceType")]
+        public string ResourceType { get; set; } = null;
 
         /// <summary>
         /// Unique identifier for the request.
@@ -454,6 +469,8 @@
                         return 304;
                     case ErrorCode.InvalidPartNumber:
                         return 416;
+                    case ErrorCode.OwnershipControlsNotFoundError:
+                        return 404;
                     case ErrorCode.NotSignedUp:
                         return 403;
                     case ErrorCode.ObjectAlreadyInActiveTierError:
@@ -639,6 +656,24 @@
         public bool ShouldSerializeActualPartCount()
         {
             return ActualPartCount != null;
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializeMethod()
+        {
+            return !String.IsNullOrEmpty(Method);
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializeResourceType()
+        {
+            return !String.IsNullOrEmpty(ResourceType);
         }
 
         /// <summary>

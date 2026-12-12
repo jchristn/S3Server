@@ -64,7 +64,8 @@
                     new RunnerSuiteSource("ResponseStreamDisposal", "Response stream disposal", ResponseStreamDisposalTests.RunAllAsync),
                     new RunnerSuiteSource("ChunkedRequestBody", "Chunked request bodies", ChunkedRequestBodyTests.RunAllAsync),
                     new RunnerSuiteSource("ListBucketsPaging", "ListBuckets paging", ListBucketsPagingTests.RunAllAsync),
-                    new RunnerSuiteSource("PartNumberRead", "Part number reads", PartNumberReadTests.RunAllAsync)));
+                    new RunnerSuiteSource("PartNumberRead", "Part number reads", PartNumberReadTests.RunAllAsync),
+                    new RunnerSuiteSource("SubresourceRouting", "Subresource routing", SubresourceRoutingTests.RunAllAsync)));
         }
 
         /// <summary>

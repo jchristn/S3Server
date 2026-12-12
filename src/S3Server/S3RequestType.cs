@@ -263,6 +263,30 @@
         /// </summary>
         [EnumMember(Value = "ObjectUploadPartCopy")]
         ObjectUploadPartCopy,
+        /// <summary>
+        /// Read a bucket's ownership controls (GET /bucket?ownershipControls).  Routed to Bucket.ReadOwnershipControls.
+        /// </summary>
+        [EnumMember(Value = "BucketReadOwnershipControls")]
+        BucketReadOwnershipControls,
+        /// <summary>
+        /// Write a bucket's ownership controls (PUT /bucket?ownershipControls).  Routed to Bucket.WriteOwnershipControls.
+        /// </summary>
+        [EnumMember(Value = "BucketWriteOwnershipControls")]
+        BucketWriteOwnershipControls,
+        /// <summary>
+        /// Delete a bucket's ownership controls (DELETE /bucket?ownershipControls).  Routed to Bucket.DeleteOwnershipControls.
+        /// </summary>
+        [EnumMember(Value = "BucketDeleteOwnershipControls")]
+        BucketDeleteOwnershipControls,
+        /// <summary>
+        /// A request naming an Amazon S3 subresource S3Server has no callback for (for example GET /bucket?cors), or a
+        /// subresource with a method Amazon S3 does not accept on it (for example DELETE /bucket?versioning).
+        /// S3Request.UnsupportedSubresource names it.  Never routed to a bucket or object callback; it reaches
+        /// DefaultRequestHandler when one is set, and is otherwise answered with 501 NotImplemented, or 405 MethodNotAllowed
+        /// when Amazon S3 does not accept the method on the subresource.
+        /// </summary>
+        [EnumMember(Value = "Unsupported")]
+        Unsupported,
 
         #endregion
     }

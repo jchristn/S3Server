@@ -32,6 +32,12 @@
         public Func<S3Context, Task> DeleteWebsite { get; set; } = null;
 
         /// <summary>
+        /// Delete a bucket's ownership controls (DELETE /bucket?ownershipControls).  Answered with 204, as Amazon S3 does,
+        /// including when the bucket has none.
+        /// </summary>
+        public Func<S3Context, Task> DeleteOwnershipControls { get; set; } = null;
+
+        /// <summary>
         /// Check for the existence of a bucket. 
         /// Return true if it exists, false if it doesn't.
         /// </summary>
@@ -83,6 +89,12 @@
         public Func<S3Context, Task<WebsiteConfiguration>> ReadWebsite { get; set; } = null;
 
         /// <summary>
+        /// Get a bucket's ownership controls (GET /bucket?ownershipControls).  Answered with 200 and the XML.
+        /// When the bucket has none, throw S3Exception with ErrorCode.OwnershipControlsNotFoundError (404), as Amazon S3 does.
+        /// </summary>
+        public Func<S3Context, Task<OwnershipControls>> ReadOwnershipControls { get; set; } = null;
+
+        /// <summary>
         /// Write a bucket.
         /// </summary>
         public Func<S3Context, Task> Write { get; set; } = null;
@@ -114,6 +126,13 @@
         /// Set a bucket's website configuration.
         /// </summary>
         public Func<S3Context, WebsiteConfiguration, Task> WriteWebsite { get; set; } = null;
+
+        /// <summary>
+        /// Set a bucket's ownership controls (PUT /bucket?ownershipControls), replacing the previous ones.  Answered with 200.
+        /// A body that is not a valid OwnershipControls document (including an unknown ObjectOwnership value) is rejected
+        /// with MalformedXML before this callback is invoked, as Amazon S3 does.
+        /// </summary>
+        public Func<S3Context, OwnershipControls, Task> WriteOwnershipControls { get; set; } = null;
 
         #endregion
 

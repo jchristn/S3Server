@@ -209,6 +209,12 @@
         public string UploadId { get; set; } = null;
 
         /// <summary>
+        /// For a request of type Unsupported, the Amazon S3 subresource it named (for example cors), so DefaultRequestHandler
+        /// can implement it.  Null for every other request.
+        /// </summary>
+        public string UnsupportedSubresource { get; private set; } = null;
+
+        /// <summary>
         /// Authorization header string, in full.
         /// </summary>
         public string Authorization { get; set; } = null;
@@ -563,7 +569,10 @@
                     || RequestType == S3RequestType.BucketWriteLogging
                     || RequestType == S3RequestType.BucketWriteTags
                     || RequestType == S3RequestType.BucketWriteVersioning
-                    || RequestType == S3RequestType.BucketWriteWebsite)
+                    || RequestType == S3RequestType.BucketWriteWebsite
+                    || RequestType == S3RequestType.BucketReadOwnershipControls
+                    || RequestType == S3RequestType.BucketWriteOwnershipControls
+                    || RequestType == S3RequestType.BucketDeleteOwnershipControls)
                 {
                     return true;
                 }
@@ -664,9 +673,12 @@
                         return S3PermissionType.BucketRead;
 
                     case S3RequestType.BucketReadAcl:
+                    case S3RequestType.BucketReadOwnershipControls:
                         return S3PermissionType.BucketReadAcp;
 
                     case S3RequestType.BucketWriteAcl:
+                    case S3RequestType.BucketWriteOwnershipControls:
+                    case S3RequestType.BucketDeleteOwnershipControls:
                         return S3PermissionType.BucketWriteAcp;
 
                     case S3RequestType.ObjectExists:
@@ -991,6 +1003,12 @@
         #endregion
 
         #region Internal-Methods
+
+        /// <summary>
+        /// For a request of type Unsupported, whether Amazon S3 accepts its method on the subresource (501 NotImplemented)
+        /// or not (405 MethodNotAllowed).
+        /// </summary>
+        internal bool UnsupportedMethodAccepted { get; private set; } = false;
 
         /// <summary>
         /// The error S3Server answers with when reading the body failed (a truncated or malformed chunked body, or one
@@ -1818,14 +1836,14 @@
                             RequestType = S3RequestType.BucketReadVersioning;
                         else if (QuerystringExists("website"))
                             RequestType = S3RequestType.BucketReadWebsite;
+                        else if (QuerystringExists("ownershipControls"))
+                            RequestType = S3RequestType.BucketReadOwnershipControls;
                         else
                             RequestType = S3RequestType.BucketRead;
                     }
                     else if (!String.IsNullOrEmpty(Bucket) && !String.IsNullOrEmpty(Key))
                     {
-                        if (HeaderExists("range") && (_RangeStart != null || _RangeSuffixLength != null))
-                            RequestType = S3RequestType.ObjectReadRange;
-                        else if (QuerystringExists("acl"))
+                        if (QuerystringExists("acl"))
                             RequestType = S3RequestType.ObjectReadAcl;
                         else if (QuerystringExists("legal-hold"))
                             RequestType = S3RequestType.ObjectReadLegalHold;
@@ -1835,6 +1853,8 @@
                             RequestType = S3RequestType.ObjectReadRetention;
                         else if (QuerystringExists("tagging"))
                             RequestType = S3RequestType.ObjectReadTags;
+                        else if (HeaderExists("range") && (_RangeStart != null || _RangeSuffixLength != null))
+                            RequestType = S3RequestType.ObjectReadRange;
                         else
                             RequestType = S3RequestType.ObjectRead;
                     }
@@ -1857,6 +1877,8 @@
                             RequestType = S3RequestType.BucketWriteVersioning;
                         else if (QuerystringExists("website"))
                             RequestType = S3RequestType.BucketWriteWebsite;
+                        else if (QuerystringExists("ownershipControls"))
+                            RequestType = S3RequestType.BucketWriteOwnershipControls;
                         else
                             RequestType = S3RequestType.BucketWrite;
                     }
@@ -1920,6 +1942,8 @@
                             RequestType = S3RequestType.BucketDeleteTags;
                         else if (QuerystringExists("website"))
                             RequestType = S3RequestType.BucketDeleteWebsite;
+                        else if (QuerystringExists("ownershipControls"))
+                            RequestType = S3RequestType.BucketDeleteOwnershipControls;
                         else
                             RequestType = S3RequestType.BucketDelete;
                     }
@@ -1938,6 +1962,72 @@
 
                     #endregion
             }
+
+            ApplySubresourceRouting();
+        }
+
+        /// <summary>
+        /// A request that routed to a plain bucket or object operation, or to nothing, but names an Amazon S3 subresource
+        /// is not that operation: DELETE /bucket?cors must never delete the bucket.  Mark it Unsupported instead.
+        /// </summary>
+        private void ApplySubresourceRouting()
+        {
+            if (String.IsNullOrEmpty(Bucket)) return;
+
+            bool objectScope = !String.IsNullOrEmpty(Key);
+            string method = _HttpRequest.Method.ToString().ToUpperInvariant();
+
+            switch (RequestType)
+            {
+                case S3RequestType.BucketRead:
+                case S3RequestType.BucketWrite:
+                case S3RequestType.BucketDelete:
+                case S3RequestType.BucketExists:
+                case S3RequestType.ObjectRead:
+                case S3RequestType.ObjectReadRange:
+                case S3RequestType.ObjectWrite:
+                case S3RequestType.ObjectDelete:
+                case S3RequestType.ObjectExists:
+                case S3RequestType.ObjectCopy:
+                case S3RequestType.Unknown:
+                    break;
+
+                default:
+                    return;
+            }
+
+            Func<string, bool> exists = (name) => QuerystringExists(name);
+
+            if (!objectScope)
+            {
+                string bucketSubresource = S3Subresources.Find(S3Subresources.Bucket, exists);
+                if (bucketSubresource == null) return;
+
+                MarkUnsupported(bucketSubresource, S3Subresources.Accepts(S3Subresources.Bucket, bucketSubresource, method));
+                return;
+            }
+
+            string objectSubresource = S3Subresources.Find(S3Subresources.Object, exists);
+            if (objectSubresource != null)
+            {
+                MarkUnsupported(objectSubresource, S3Subresources.Accepts(S3Subresources.Object, objectSubresource, method));
+                return;
+            }
+
+            // Amazon S3 ignores a bucket subresource on an object GET or HEAD (GET /bucket/key?versioning is a GetObject),
+            // but applies one on a write or delete to the bucket (DELETE /bucket/key?cors deletes the bucket's CORS
+            // configuration and leaves the object).  S3Server never turns that into an object write or delete.
+            if (method == "GET" || method == "HEAD") return;
+
+            string bucketOnObject = S3Subresources.Find(S3Subresources.Bucket, exists);
+            if (bucketOnObject != null) MarkUnsupported(bucketOnObject, true);
+        }
+
+        private void MarkUnsupported(string subresource, bool methodAccepted)
+        {
+            RequestType = S3RequestType.Unsupported;
+            UnsupportedSubresource = subresource;
+            UnsupportedMethodAccepted = methodAccepted;
         }
 
         private static bool IsIpAddress(string val)

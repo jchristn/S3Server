@@ -435,6 +435,9 @@
             if (error.Code == ErrorCode.NoSuchKey && String.IsNullOrEmpty(error.Key))
                 error.Key = _S3Request.Key;
 
+            if (error.Code == ErrorCode.OwnershipControlsNotFoundError && String.IsNullOrEmpty(error.BucketName))
+                error.BucketName = _S3Request.Bucket;
+
             if (error.Code == ErrorCode.NoSuchBucket && String.IsNullOrEmpty(error.BucketName))
                 error.BucketName = _S3Request.Bucket;
 

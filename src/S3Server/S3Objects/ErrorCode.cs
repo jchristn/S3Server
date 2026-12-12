@@ -615,6 +615,13 @@
         /// </summary>
         [EnumMember(Value = "InvalidPartNumber")]
         [XmlEnum(Name = "InvalidPartNumber")]
-        InvalidPartNumber
+        InvalidPartNumber,
+
+        /// <summary>
+        /// The bucket has no ownership controls.  Maps to HTTP 404.  Error.BucketName is filled from the request when not set.
+        /// </summary>
+        [EnumMember(Value = "OwnershipControlsNotFoundError")]
+        [XmlEnum(Name = "OwnershipControlsNotFoundError")]
+        OwnershipControlsNotFoundError
     }
 }

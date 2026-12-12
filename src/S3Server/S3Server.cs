@@ -245,6 +245,7 @@
             BucketLoggingStatus bucketLogging = null;
             VersioningConfiguration versionConfig = null;
             WebsiteConfiguration wc = null;
+            OwnershipControls ownership = null;
             DeleteMultiple delMultiple = null;
             DeleteResult delResult = null;
             Error error = null;
@@ -566,6 +567,57 @@
                                 s3ctx.Response.StatusCode = 200;
                                 s3ctx.Response.ContentType = Constants.ContentTypeXml;
                                 await s3ctx.Response.Send(versionsXml).ConfigureAwait(false);
+                                return;
+                            }
+                            break;
+
+                        case S3RequestType.BucketReadOwnershipControls:
+                            if (Bucket.ReadOwnershipControls != null)
+                            {
+                                ownership = await InvokeCallbackAsync(s3ctx, "Bucket.ReadOwnershipControls", () => Bucket.ReadOwnershipControls(s3ctx)).ConfigureAwait(false);
+                                if (ownership == null) throw new S3Exception(new Error(ErrorCode.OwnershipControlsNotFoundError));
+                                s3ctx.Response.StatusCode = 200;
+                                s3ctx.Response.ContentType = Constants.ContentTypeXml;
+                                await s3ctx.Response.Send(SerializationHelper.SerializeXml(ownership)).ConfigureAwait(false);
+                                return;
+                            }
+                            break;
+
+                        case S3RequestType.BucketWriteOwnershipControls:
+                            if (Bucket.WriteOwnershipControls != null)
+                            {
+                                try
+                                {
+                                    ownership = SerializationHelper.DeserializeXml<OwnershipControls>(s3ctx.Request.DataAsString);
+                                }
+                                catch (InvalidOperationException ioe)
+                                {
+                                    _Settings.Logger?.Invoke(_Header + "XML exception: " + Environment.NewLine + ioe.ToString());
+                                    await s3ctx.Response.Send(S3Objects.ErrorCode.MalformedXML).ConfigureAwait(false);
+                                    return;
+                                }
+
+                                if (ownership == null || ownership.Rules.Count != 1)
+                                {
+                                    await s3ctx.Response.Send(S3Objects.ErrorCode.MalformedXML).ConfigureAwait(false);
+                                    return;
+                                }
+
+                                await InvokeCallbackAsync(s3ctx, "Bucket.WriteOwnershipControls", () => Bucket.WriteOwnershipControls(s3ctx, ownership)).ConfigureAwait(false);
+                                s3ctx.Response.StatusCode = 200;
+                                s3ctx.Response.ContentType = Constants.ContentTypeText;
+                                await s3ctx.Response.Send().ConfigureAwait(false);
+                                return;
+                            }
+                            break;
+
+                        case S3RequestType.BucketDeleteOwnershipControls:
+                            if (Bucket.DeleteOwnershipControls != null)
+                            {
+                                await InvokeCallbackAsync(s3ctx, "Bucket.DeleteOwnershipControls", () => Bucket.DeleteOwnershipControls(s3ctx)).ConfigureAwait(false);
+                                s3ctx.Response.StatusCode = 204;
+                                s3ctx.Response.ContentType = Constants.ContentTypeText;
+                                await s3ctx.Response.Send().ConfigureAwait(false);
                                 return;
                             }
                             break;
@@ -1323,7 +1375,16 @@
 
                     if (rt != null) rt.Handler = S3ServerTelemetryNames.HandlerUnhandled;
 
-                    if (s3ctx.Request.RequestType != S3RequestType.Unknown)
+                    if (s3ctx.Request.RequestType == S3RequestType.Unsupported && !s3ctx.Request.UnsupportedMethodAccepted)
+                    {
+                        // Amazon S3 does not accept this method on the subresource.
+                        Error notAllowed = new Error(ErrorCode.MethodNotAllowed);
+                        notAllowed.Method = s3ctx.Http.Request.Method.ToString().ToUpperInvariant();
+                        if (S3Subresources.ResourceTypes.TryGetValue(s3ctx.Request.UnsupportedSubresource, out string resourceType))
+                            notAllowed.ResourceType = resourceType;
+                        await s3ctx.Response.Send(notAllowed).ConfigureAwait(false);
+                    }
+                    else if (s3ctx.Request.RequestType != S3RequestType.Unknown)
                     {
                         _Settings.Logger?.Invoke(_Header + "no callback registered for request type " + s3ctx.Request.RequestType.ToString());
                         await s3ctx.Response.Send(S3Objects.ErrorCode.NotImplemented).ConfigureAwait(false);
