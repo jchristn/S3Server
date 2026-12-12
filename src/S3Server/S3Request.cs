@@ -2074,6 +2074,12 @@
 
         private void SetRequestType()
         {
+            RouteByMethod();
+            ApplySubresourceRouting();
+        }
+
+        private void RouteByMethod()
+        {
             switch (_HttpRequest.Method)
             {
                 case HttpMethod.HEAD:
@@ -2242,8 +2248,6 @@
 
                     #endregion
             }
-
-            ApplySubresourceRouting();
         }
 
         /// <summary>
@@ -2294,13 +2298,17 @@
                 return;
             }
 
-            // Amazon S3 ignores a bucket subresource on an object GET or HEAD (GET /bucket/key?versioning is a GetObject),
-            // but applies one on a write or delete to the bucket (DELETE /bucket/key?cors deletes the bucket's CORS
-            // configuration and leaves the object).  S3Server never turns that into an object write or delete.
-            if (method == "GET" || method == "HEAD") return;
-
+            // Amazon S3 applies a bucket subresource named on an object request to the bucket and ignores the key:
+            // GET /bucket/key?versioning returns the bucket's versioning configuration, and DELETE /bucket/key?cors
+            // deletes the bucket's CORS configuration and leaves the object.  Route it as that bucket request.
             string bucketOnObject = S3Subresources.Find(S3Subresources.Bucket, exists);
-            if (bucketOnObject != null) MarkUnsupported(bucketOnObject, true);
+            if (bucketOnObject == null) return;
+
+            _Logger?.Invoke(_Header + "bucket subresource " + bucketOnObject + " on an object request; routing as a bucket request");
+            Key = null;
+            RequestType = S3RequestType.Unknown;
+            RouteByMethod();
+            ApplySubresourceRouting();
         }
 
         private void MarkUnsupported(string subresource, bool methodAccepted)

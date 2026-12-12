@@ -59,9 +59,19 @@ namespace Test.Shared.Compatibility
 
             server.Service.ListBuckets = async (ctx) =>
             {
+                // Paged by bucket name: the continuation token is the last name returned.
+                List<string> names = _Buckets.Keys
+                    .Where(k => ctx.Request.Prefix == null || k.StartsWith(ctx.Request.Prefix, StringComparison.Ordinal))
+                    .Where(k => ctx.Request.ContinuationToken == null || String.CompareOrdinal(k, ctx.Request.ContinuationToken) > 0)
+                    .OrderBy(k => k, StringComparer.Ordinal)
+                    .ToList();
+                int max = ctx.Request.MaxBuckets ?? Int32.MaxValue;
+
                 ListAllMyBucketsResult r = new ListAllMyBucketsResult();
                 r.Owner = Owner;
-                r.Buckets = new Buckets(_Buckets.Keys.OrderBy(k => k, StringComparer.Ordinal).Select(k => new Bucket(k, DateTime.UtcNow)).ToList());
+                r.Buckets = new Buckets(names.Take(max).Select(k => new Bucket(k, DateTime.UtcNow) { BucketRegion = "us-west-1", BucketArn = "arn:aws:s3:::" + k }).ToList());
+                r.Prefix = ctx.Request.Prefix;
+                if (names.Count > max) r.ContinuationToken = names[max - 1];
                 return r;
             };
 
@@ -69,6 +79,7 @@ namespace Test.Shared.Compatibility
             server.Bucket.Exists = async (ctx) => _Buckets.ContainsKey(ctx.Request.Bucket);
             server.Bucket.ReadLocation = async (ctx) => { GetBucket(ctx.Request.Bucket); return new LocationConstraint("us-west-1"); };
             server.Bucket.Read = async (ctx) => List(ctx);
+            server.Bucket.ReadVersioning = async (ctx) => { GetBucket(ctx.Request.Bucket); return new VersioningConfiguration(); };
             server.Bucket.ReadVersions = async (ctx) => ListVersions(ctx);
             server.Bucket.ReadMultipartUploads = async (ctx) => ListUploads(ctx);
 
@@ -91,8 +102,13 @@ namespace Test.Shared.Compatibility
             {
                 if (!GetBucket(ctx.Request.Bucket).TryGetValue(ctx.Request.Key, out ReferenceObject o)) return null;
                 EvaluateConditions(ctx, o);
-                ObjectMetadata md = new ObjectMetadata(ctx.Request.Key, o.LastModified, o.ETag, o.Data.Length, Owner);
+                S3ServerLibrary.S3Object part = ToS3Object(ctx.Request.Key, o, o.Data);
+                if (ctx.Request.RequestedPartNumber != null) part = ReadPart(ctx, o);
+                ObjectMetadata md = new ObjectMetadata(ctx.Request.Key, o.LastModified, o.ETag, part.Size, Owner);
                 md.ContentType = o.ContentType;
+                md.PartsCount = part.PartsCount;
+                md.ContentRangeStart = part.ContentRangeStart;
+                md.TotalSize = part.TotalSize;
                 return md;
             };
 
@@ -100,7 +116,28 @@ namespace Test.Shared.Compatibility
             {
                 ReferenceObject o = GetObject(ctx.Request.Bucket, ctx.Request.Key);
                 EvaluateConditions(ctx, o);
+                if (ctx.Request.RequestedPartNumber != null) return ReadPart(ctx, o);
                 return ToS3Object(ctx.Request.Key, o, o.Data);
+            };
+
+            server.Object.Post = async (ctx) =>
+            {
+                ConcurrentDictionary<string, ReferenceObject> b = GetBucket(ctx.Request.Bucket);
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    await ctx.Request.PostFile.CopyToAsync(ms).ConfigureAwait(false);
+                    byte[] data = ms.ToArray();
+                    string contentType = ctx.Request.PostFields["Content-Type"];
+                    ReferenceObject o = new ReferenceObject
+                    {
+                        Data = data,
+                        ETag = Md5ETag(data),
+                        LastModified = DateTime.UtcNow,
+                        ContentType = String.IsNullOrEmpty(contentType) ? "binary/octet-stream" : contentType
+                    };
+                    b[ctx.Request.Key] = o;
+                    return new PostObjectResult { ETag = o.ETag };
+                }
             };
 
             server.Object.ReadRange = async (ctx) =>
@@ -227,6 +264,7 @@ namespace Test.Shared.Compatibility
                 ReferenceUpload upload = GetUpload(ctx.Request.UploadId);
                 byte[] data = upload.Parts.OrderBy(p => p.Key).SelectMany(p => p.Value.Data).ToArray();
                 ReferenceObject o = new ReferenceObject { Data = data, ETag = "\"" + Md5ETag(data).Trim('"') + "-" + upload.Parts.Count + "\"", LastModified = DateTime.UtcNow };
+                o.PartSizes = upload.Parts.OrderBy(p => p.Key).Select(p => (long)p.Value.Data.Length).ToList();
                 GetBucket(upload.Bucket)[upload.Key] = o;
                 _Uploads.TryRemove(upload.UploadId, out _);
 
@@ -268,6 +306,28 @@ namespace Test.Shared.Compatibility
             if (uploadId == null || !_Uploads.TryGetValue(uploadId, out ReferenceUpload upload))
                 throw new S3Exception(new Error(ErrorCode.NoSuchUpload));
             return upload;
+        }
+
+        /// <summary>
+        /// The part a GetObject or HeadObject names with partNumber; an object stored in one request has one part.
+        /// </summary>
+        private S3ServerLibrary.S3Object ReadPart(S3Context ctx, ReferenceObject o)
+        {
+            List<long> sizes = o.PartSizes ?? new List<long> { o.Data.Length };
+            int n = ctx.Request.RequestedPartNumber.Value;
+            if (n > sizes.Count)
+            {
+                Error error = new Error(ErrorCode.InvalidPartNumber);
+                error.ActualPartCount = sizes.Count;
+                throw new S3Exception(error);
+            }
+
+            long start = sizes.Take(n - 1).Sum();
+            byte[] slice = o.Data.Skip((int)start).Take((int)sizes[n - 1]).ToArray();
+            S3ServerLibrary.S3Object obj = ToS3Object(ctx.Request.Key, o, slice);
+            obj.ContentRangeStart = start;
+            if (o.PartSizes != null) obj.PartsCount = o.PartSizes.Count;
+            return obj;
         }
 
         private S3ServerLibrary.S3Object ToS3Object(string key, ReferenceObject o, byte[] data)

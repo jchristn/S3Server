@@ -143,7 +143,12 @@ namespace Test.Shared.Compatibility
         /// <returns>String.</returns>
         public override string ToString()
         {
-            return StatusCode + " " + (Text.Length > 400 ? Text.Substring(0, 400) : Text);
+            // Signature errors echo the access key ID and the string to sign; never repeat them in test output.
+            string text = System.Text.RegularExpressions.Regex.Replace(
+                Text,
+                "<(AWSAccessKeyId|StringToSign|StringToSignBytes|CanonicalRequest|CanonicalRequestBytes|SignatureProvided)>[^<]*</",
+                "<$1>(redacted)</");
+            return StatusCode + " " + (text.Length > 400 ? text.Substring(0, 400) : text);
         }
 
         #endregion

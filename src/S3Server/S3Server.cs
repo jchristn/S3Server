@@ -1769,6 +1769,8 @@
                             payloadHashMode = V4PayloadHashEnum.StreamingSigned;
                         else if (contentSha256.Equals("UNSIGNED-PAYLOAD", StringComparison.Ordinal))
                             payloadHashMode = V4PayloadHashEnum.Unsigned;
+                        else if (contentSha256.Equals("STREAMING-UNSIGNED-PAYLOAD-TRAILER", StringComparison.Ordinal))
+                            payloadHashMode = V4PayloadHashEnum.IsStreaming;
                     }
 
                     string timestamp = null;
@@ -1961,9 +1963,9 @@
             {
                 string target = redirect
                     + (redirect.IndexOf('?') >= 0 ? "&" : "?")
-                    + "bucket=" + Uri.EscapeDataString(bucket ?? "")
-                    + "&key=" + Uri.EscapeDataString(key ?? "")
-                    + "&etag=" + Uri.EscapeDataString(result.ETag ?? "");
+                    + "bucket=" + FormEncode(bucket)
+                    + "&key=" + FormEncode(key)
+                    + "&etag=" + FormEncode(result.ETag);
                 s3ctx.Response.Headers.Add("Location", target);
                 s3ctx.Response.StatusCode = 303;
                 await s3ctx.Response.Send().ConfigureAwait(false);
@@ -1999,7 +2001,30 @@
 
             string path = "/";
             if (s3ctx.Request.RequestStyle != S3RequestStyle.VirtualHostedStyle) path += s3ctx.Request.Bucket + "/";
-            return scheme + "://" + host + path + Uri.EscapeDataString(s3ctx.Request.Key ?? "");
+            return scheme + "://" + host + path + FormEncode(s3ctx.Request.Key);
+        }
+
+        /// <summary>
+        /// Encode a value the way Amazon S3 encodes the key in a POST upload's Location and redirect: form encoding, so a
+        /// space is '+' and '/' is %2F; letters, digits, and "-_.*" are kept.
+        /// </summary>
+        internal static string FormEncode(string value)
+        {
+            if (String.IsNullOrEmpty(value)) return "";
+
+            StringBuilder sb = new StringBuilder();
+            foreach (byte b in Encoding.UTF8.GetBytes(value))
+            {
+                char c = (char)b;
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '*')
+                    sb.Append(c);
+                else if (c == ' ')
+                    sb.Append('+');
+                else
+                    sb.Append('%').Append(b.ToString("X2", CultureInfo.InvariantCulture));
+            }
+
+            return sb.ToString();
         }
 
         private static void AddRestoreHeader(NameValueCollection headers, RestoreStatus status)

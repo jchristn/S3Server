@@ -49,6 +49,7 @@ namespace Test.Shared.Compatibility
         private string _AccessKey;
         private string _SecretKey;
         private HttpClient _Client;
+        private HttpClient _NoRedirectClient;
         private bool _Disposed = false;
 
         #endregion
@@ -81,6 +82,8 @@ namespace Test.Shared.Compatibility
 
             _Client = new HttpClient();
             _Client.Timeout = TimeSpan.FromSeconds(30);
+            _NoRedirectClient = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
+            _NoRedirectClient.Timeout = TimeSpan.FromSeconds(30);
         }
 
         #endregion
@@ -169,6 +172,120 @@ namespace Test.Shared.Compatibility
         }
 
         /// <summary>
+        /// Send a signed request to the service endpoint (path "/"), for example ListBuckets.
+        /// </summary>
+        /// <param name="method">HTTP method.</param>
+        /// <param name="query">Query pairs, or null.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>Response.</returns>
+        public async Task<CompatResponse> SendServiceAsync(HttpMethod method, List<KeyValuePair<string, string>> query = null, CancellationToken token = default)
+        {
+            string qs = SigV4Signer.CanonicalQuery(query);
+            using (HttpRequestMessage request = new HttpRequestMessage(method, Endpoint + "/" + (qs.Length > 0 ? "?" + qs : "")))
+            {
+                SigV4Signer.Sign(request, null, _AccessKey, _SecretKey, Region, DateTime.UtcNow);
+                return await Capture(_Client, request, token).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// Send a signed object request whose body is sent with Transfer-Encoding: chunked (no Content-Length), signed
+        /// with a literal payload hash such as STREAMING-UNSIGNED-PAYLOAD-TRAILER.
+        /// </summary>
+        /// <param name="method">HTTP method.</param>
+        /// <param name="key">Object key.</param>
+        /// <param name="headers">Additional headers, or null.</param>
+        /// <param name="body">Body.</param>
+        /// <param name="payloadHash">Literal x-amz-content-sha256 value.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>Response.</returns>
+        public async Task<CompatResponse> SendChunkedAsync(HttpMethod method, string key, Dictionary<string, string> headers, byte[] body, string payloadHash, CancellationToken token = default)
+        {
+            string url = Endpoint + "/" + Bucket + "/" + SigV4Signer.UriEncode(key, true);
+            using (HttpRequestMessage request = new HttpRequestMessage(method, url))
+            {
+                request.Content = new StreamContent(new ChunkedBodyStream(body ?? Array.Empty<byte>()));
+                request.Headers.TransferEncodingChunked = true;
+
+                if (headers != null)
+                {
+                    foreach (KeyValuePair<string, string> h in headers)
+                    {
+                        if (h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)) request.Content.Headers.TryAddWithoutValidation(h.Key, h.Value);
+                        else request.Headers.TryAddWithoutValidation(h.Key, h.Value);
+                    }
+                }
+
+                SigV4Signer.Sign(request, null, _AccessKey, _SecretKey, Region, DateTime.UtcNow, payloadHash);
+                return await Capture(_Client, request, token).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// Send a browser-based POST upload to the bucket.  With sign, the form gets a Signature Version 4 policy that
+        /// expires in an hour and names the bucket and every field sent, and the x-amz-* fields that carry the signature.
+        /// Redirects are not followed.
+        /// </summary>
+        /// <param name="fields">Form fields before the file, in order.</param>
+        /// <param name="fileName">Filename of the file part.</param>
+        /// <param name="file">File content.</param>
+        /// <param name="sign">True to add a signed policy.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>Response.</returns>
+        public async Task<CompatResponse> PostFormAsync(List<KeyValuePair<string, string>> fields, string fileName, byte[] file, bool sign, CancellationToken token = default)
+        {
+            List<KeyValuePair<string, string>> all = new List<KeyValuePair<string, string>>(fields ?? new List<KeyValuePair<string, string>>());
+
+            if (sign)
+            {
+                DateTime now = DateTime.UtcNow;
+                string date = now.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture);
+                string credential = _AccessKey + "/" + date + "/" + Region + "/s3/aws4_request";
+                string amzDate = now.ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+                all.Add(new KeyValuePair<string, string>("x-amz-algorithm", "AWS4-HMAC-SHA256"));
+                all.Add(new KeyValuePair<string, string>("x-amz-credential", credential));
+                all.Add(new KeyValuePair<string, string>("x-amz-date", amzDate));
+
+                List<string> conditions = new List<string> { "{\"bucket\": \"" + Bucket + "\"}" };
+                foreach (KeyValuePair<string, string> f in all)
+                    conditions.Add("[\"eq\", \"$" + f.Key + "\", \"" + f.Value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"]");
+
+                string json = "{\"expiration\": \"" + now.AddHours(1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture)
+                    + "\", \"conditions\": [" + String.Join(", ", conditions) + "]}";
+                string policy = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json));
+                all.Add(new KeyValuePair<string, string>("policy", policy));
+                all.Add(new KeyValuePair<string, string>("x-amz-signature", SigV4Signer.SignPolicy(policy, _SecretKey, date, Region)));
+            }
+
+            string boundary = "----S3ServerCompat" + Guid.NewGuid().ToString("N");
+            System.IO.MemoryStream body = new System.IO.MemoryStream();
+            void Write(string s)
+            {
+                byte[] b = System.Text.Encoding.UTF8.GetBytes(s);
+                body.Write(b, 0, b.Length);
+            }
+
+            foreach (KeyValuePair<string, string> f in all)
+                Write("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + f.Key + "\"\r\n\r\n" + f.Value + "\r\n");
+
+            if (file != null)
+            {
+                Write("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + fileName + "\"\r\nContent-Type: application/octet-stream\r\n\r\n");
+                body.Write(file, 0, file.Length);
+                Write("\r\n");
+            }
+
+            Write("--" + boundary + "--\r\n");
+
+            using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, Endpoint + "/" + Bucket))
+            {
+                request.Content = new ByteArrayContent(body.ToArray());
+                request.Content.Headers.ContentType = MediaTypeHeaderValue.Parse("multipart/form-data; boundary=" + boundary);
+                return await Capture(_NoRedirectClient, request, token).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
         /// Delete every object under Prefix, including incomplete multipart uploads.  Objects outside Prefix are never touched.
         /// </summary>
         /// <param name="token">Cancellation token.</param>
@@ -215,6 +332,49 @@ namespace Test.Shared.Compatibility
             if (_Disposed) return;
             _Disposed = true;
             _Client?.Dispose();
+            _NoRedirectClient?.Dispose();
+        }
+
+        #endregion
+
+        #region Private-Methods
+
+        private static async Task<CompatResponse> Capture(HttpClient client, HttpRequestMessage request, CancellationToken token)
+        {
+            using (HttpResponseMessage response = await client.SendAsync(request, token).ConfigureAwait(false))
+            {
+                Dictionary<string, string> captured = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (KeyValuePair<string, IEnumerable<string>> h in response.Headers) captured[h.Key] = String.Join(", ", h.Value);
+                foreach (KeyValuePair<string, IEnumerable<string>> h in response.Content.Headers) captured[h.Key] = String.Join(", ", h.Value);
+                if (response.Headers.Location != null) captured["Location"] = response.Headers.Location.OriginalString;
+
+                byte[] responseBody = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+                return new CompatResponse((int)response.StatusCode, captured, responseBody);
+            }
+        }
+
+        /// <summary>
+        /// A stream that hides its length, so HttpClient sends it with Transfer-Encoding: chunked.
+        /// </summary>
+        private sealed class ChunkedBodyStream : System.IO.Stream
+        {
+            private readonly System.IO.MemoryStream _Inner;
+
+            public ChunkedBodyStream(byte[] data)
+            {
+                _Inner = new System.IO.MemoryStream(data);
+            }
+
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+            public override void Flush() { }
+            public override int Read(byte[] buffer, int offset, int count) => _Inner.Read(buffer, offset, count);
+            public override long Seek(long offset, System.IO.SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         }
 
         #endregion

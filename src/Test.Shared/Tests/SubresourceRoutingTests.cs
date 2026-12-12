@@ -163,7 +163,6 @@ namespace Test.Shared.Tests
                 new[] { "DELETE", "/test-bucket?policy", "Bucket.Delete" },
                 new[] { "GET", "/test-bucket?encryption", "Bucket.Read" },
                 new[] { "DELETE", "/test-bucket/key.txt?cors", "Object.Delete" },
-                new[] { "PUT", "/test-bucket/key.txt?versioning", "Object.Write" },
                 new[] { "GET", "/test-bucket/key.txt?attributes", "Object.Read" },
                 new[] { "POST", "/test-bucket/key.txt?select", null }
             })
@@ -234,7 +233,6 @@ namespace Test.Shared.Tests
             foreach (string[] c in new[]
             {
                 new[] { "GET", "/test-bucket?foo", "Bucket.Read" },
-                new[] { "GET", "/test-bucket/key.txt?versioning", "Object.Read" },
                 new[] { "GET", "/test-bucket/key.txt?foo=bar", "Object.Read" }
             })
             {
@@ -251,6 +249,55 @@ namespace Test.Shared.Tests
                     }
                 }, token).ConfigureAwait(false);
             }
+
+            foreach (string[] c in new[]
+            {
+                new[] { "GET", "/test-bucket/key.txt?versioning", "Bucket.ReadVersioning" },
+                new[] { "DELETE", "/test-bucket/key.txt?website", "Bucket.DeleteWebsite" },
+                new[] { "GET", "/test-bucket/key.txt?location", "Bucket.ReadLocation" }
+            })
+            {
+                string method = c[0];
+                string path = c[1];
+                string expected = c[2];
+                await runner.RunTestAsync(method + " " + path + " is the bucket operation " + expected + ", as on Amazon S3, and leaves the object alone", async (ct) =>
+                {
+                    using (RoutingServer s = new RoutingServer())
+                    {
+                        string seenKey = "unset";
+                        s.Server.Server.Bucket.ReadVersioning = async (ctx) => { seenKey = ctx.Request.Key; s.Called["Bucket.ReadVersioning"] = true; return new VersioningConfiguration(); };
+                        s.Server.Server.Bucket.DeleteWebsite = async (ctx) => { seenKey = ctx.Request.Key; s.Called["Bucket.DeleteWebsite"] = true; };
+                        s.Server.Server.Bucket.ReadLocation = async (ctx) => { seenKey = ctx.Request.Key; s.Called["Bucket.ReadLocation"] = true; return new LocationConstraint("us-west-1"); };
+                        Result r = await s.SendAsync(method, path, null, ct).ConfigureAwait(false);
+                        AssertHelper.IsTrue(r.Status < 300, "status " + r.Status);
+                        AssertHelper.IsTrue(s.Called.ContainsKey(expected), expected + " ran: " + String.Join(",", s.Called.Keys));
+                        AssertHelper.IsFalse(s.Called.ContainsKey("Object.Read") || s.Called.ContainsKey("Object.Delete"), "no object operation");
+                        AssertHelper.IsNull(seenKey, "Key is null for the bucket operation");
+                    }
+                }, token).ConfigureAwait(false);
+            }
+
+            await runner.RunTestAsync("PUT /bucket/key?versioning is PutBucketVersioning: a bad body is 400 MalformedXML, as on Amazon S3, and no object is written", async (ct) =>
+            {
+                using (RoutingServer s = new RoutingServer())
+                {
+                    s.Server.Server.Bucket.WriteVersioning = async (ctx, vc) => { s.Called["Bucket.WriteVersioning"] = true; };
+                    Result r = await s.SendAsync("PUT", "/test-bucket/key.txt?versioning", "<x/>", ct).ConfigureAwait(false);
+                    AssertHelper.AreEqual(400, r.Status, "status");
+                    AssertHelper.StringContains(r.Body, "<Code>MalformedXML</Code>", "code");
+                    AssertHelper.IsFalse(s.Called.ContainsKey("Object.Write"), "no object written");
+                }
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("DELETE /bucket/key?cors is never DeleteObject", async (ct) =>
+            {
+                using (RoutingServer s = new RoutingServer())
+                {
+                    Result r = await s.SendAsync("DELETE", "/test-bucket/key.txt?cors", null, ct).ConfigureAwait(false);
+                    AssertHelper.AreEqual(501, r.Status, "status");
+                    AssertHelper.AreEqual(0, s.Called.Count, "no callback ran");
+                }
+            }, token).ConfigureAwait(false);
 
             await runner.RunTestAsync("GET with a Range header and ?tagging routes to Object.ReadTagging", async (ct) =>
             {

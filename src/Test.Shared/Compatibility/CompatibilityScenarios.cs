@@ -65,6 +65,11 @@ namespace Test.Shared.Compatibility
                 await Multipart(runner, target, token).ConfigureAwait(false);
                 await Deletes(runner, target, token).ConfigureAwait(false);
                 await AclsTagsAndErrors(runner, target, token).ConfigureAwait(false);
+                await PartReads(runner, target, token).ConfigureAwait(false);
+                await SubresourceRouting(runner, target, token).ConfigureAwait(false);
+                await BucketListing(runner, target, token).ConfigureAwait(false);
+                await ChunkedBodies(runner, target, token).ConfigureAwait(false);
+                await PostUploads(runner, target, token).ConfigureAwait(false);
             }
             finally
             {
@@ -613,6 +618,195 @@ namespace Test.Shared.Compatibility
             }, token).ConfigureAwait(false);
         }
 
+        private static async Task PartReads(TestRunner runner, CompatTarget t, CancellationToken token)
+        {
+            await runner.RunTestAsync("GET partNumber=1 of a single-part object returns 206 with the whole object and no parts count", async (ct) =>
+            {
+                CompatResponse r = await t.SendAsync(HttpMethod.Get, t.Key("ten.txt"), CompatTarget.Query("partNumber", "1"), token: ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(206, r.StatusCode, "status");
+                AssertHelper.AreEqual("bytes 0-9/10", r.Header("Content-Range"), "Content-Range");
+                AssertHelper.IsNull(r.Header("x-amz-mp-parts-count"), "parts count");
+                AssertHelper.AreEqual(_Ten, r.Text, "body");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("GET partNumber past the last part returns 416 InvalidPartNumber with details", async (ct) =>
+            {
+                CompatResponse r = await t.SendAsync(HttpMethod.Get, t.Key("ten.txt"), CompatTarget.Query("partNumber", "2"), token: ct).ConfigureAwait(false);
+                ExpectError(r, 416, "InvalidPartNumber");
+                AssertHelper.AreEqual("The requested partnumber is not satisfiable", r.Element("Message"), "message");
+                AssertHelper.AreEqual("2", r.Element("PartNumberRequested"), "PartNumberRequested");
+                AssertHelper.AreEqual("1", r.Element("ActualPartCount"), "ActualPartCount");
+
+                r = await t.SendAsync(HttpMethod.Head, t.Key("ten.txt"), CompatTarget.Query("partNumber", "2"), token: ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(416, r.StatusCode, "HEAD status");
+                AssertHelper.AreEqual(0, r.Body.Length, "HEAD body length");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("GET partNumber=1 of an empty object returns 200 without Content-Range", async (ct) =>
+            {
+                CompatResponse r = await t.SendAsync(HttpMethod.Get, t.Key("empty.txt"), CompatTarget.Query("partNumber", "1"), token: ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(200, r.StatusCode, "status");
+                AssertHelper.IsNull(r.Header("Content-Range"), "Content-Range");
+            }, token).ConfigureAwait(false);
+
+            foreach (string[] c in new[] { new[] { "1", "bytes=0-1" }, new[] { "0", "bytes=0-1" }, new[] { "1", "garbage" } })
+            {
+                string[] captured = c;
+                await runner.RunTestAsync("GET partNumber=" + captured[0] + " with Range " + captured[1] + " returns 400 InvalidRequest", async (ct) =>
+                {
+                    CompatResponse r = await t.SendAsync(HttpMethod.Get, t.Key("ten.txt"), CompatTarget.Query("partNumber", captured[0]), Headers("Range", captured[1]), token: ct).ConfigureAwait(false);
+                    ExpectError(r, 400, "InvalidRequest");
+                    AssertHelper.AreEqual("Cannot specify both Range header and partNumber query parameter", r.Element("Message"), "message");
+                }, token).ConfigureAwait(false);
+            }
+        }
+
+        private static async Task SubresourceRouting(TestRunner runner, CompatTarget t, CancellationToken token)
+        {
+            await runner.RunTestAsync("GET bucket?delete returns 405 MethodNotAllowed for MULTI_OBJECT_DELETE", async (ct) =>
+            {
+                CompatResponse r = await t.SendAsync(HttpMethod.Get, null, CompatTarget.Query("delete", null), token: ct).ConfigureAwait(false);
+                ExpectError(r, 405, "MethodNotAllowed");
+                AssertHelper.AreEqual("The specified method is not allowed against this resource.", r.Element("Message"), "message");
+                AssertHelper.AreEqual("GET", r.Element("Method"), "Method");
+                AssertHelper.AreEqual("MULTI_OBJECT_DELETE", r.Element("ResourceType"), "ResourceType");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("GET object?restore returns 405 MethodNotAllowed for RESTORE", async (ct) =>
+            {
+                CompatResponse r = await t.SendAsync(HttpMethod.Get, t.Key("ten.txt"), CompatTarget.Query("restore", null), token: ct).ConfigureAwait(false);
+                ExpectError(r, 405, "MethodNotAllowed");
+                AssertHelper.AreEqual("RESTORE", r.Element("ResourceType"), "ResourceType");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("HEAD object?tagging returns 405", async (ct) =>
+            {
+                CompatResponse r = await t.SendAsync(HttpMethod.Head, t.Key("ten.txt"), CompatTarget.Query("tagging", null), token: ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(405, r.StatusCode, "status");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("GET bucket with an unknown parameter is ListObjects; GET object?versioning is GetBucketVersioning", async (ct) =>
+            {
+                CompatResponse r = await t.SendAsync(HttpMethod.Get, null, CompatTarget.Query("foo", null, "prefix", t.Key("ten")), token: ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(200, r.StatusCode, "list status");
+                AssertHelper.AreEqual("ListBucketResult", r.Xml.Root.Name.LocalName, "list root");
+
+                r = await t.SendAsync(HttpMethod.Get, t.Key("ten.txt"), CompatTarget.Query("versioning", null), token: ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(200, r.StatusCode, "versioning status");
+                AssertHelper.AreEqual("VersioningConfiguration", r.Xml.Root.Name.LocalName, "the bucket's versioning configuration, not the object");
+            }, token).ConfigureAwait(false);
+        }
+
+        private static async Task BucketListing(TestRunner runner, CompatTarget t, CancellationToken token)
+        {
+            foreach (string[] c in new[]
+            {
+                new[] { "0", "Argument max-buckets must be an integer between 1 and 10000" },
+                new[] { "10001", "Argument max-buckets must be an integer between 1 and 10000" },
+                new[] { "abc", "Provided max-buckets not an integer or within integer range" }
+            })
+            {
+                string[] captured = c;
+                await runner.RunTestAsync("ListBuckets max-buckets=" + captured[0] + " returns 400 InvalidArgument", async (ct) =>
+                {
+                    CompatResponse r = await t.SendServiceAsync(HttpMethod.Get, CompatTarget.Query("max-buckets", captured[0]), ct).ConfigureAwait(false);
+                    ExpectError(r, 400, "InvalidArgument", "max-buckets", captured[0]);
+                    AssertHelper.AreEqual(captured[1], r.Element("Message"), "message");
+                }, token).ConfigureAwait(false);
+            }
+
+            await runner.RunTestAsync("ListBuckets max-buckets=1 with a prefix returns one bucket with its region, then Prefix and any ContinuationToken", async (ct) =>
+            {
+                CompatResponse r = await t.SendServiceAsync(HttpMethod.Get, CompatTarget.Query("max-buckets", "1", "prefix", t.Bucket), ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(200, r.StatusCode, "status");
+                List<string> names = r.Elements("Name", "Bucket");
+                AssertHelper.AreEqual(1, names.Count, "bucket count");
+                AssertHelper.IsTrue(names[0].StartsWith(t.Bucket, StringComparison.Ordinal), "bucket name starts with the prefix");
+                AssertHelper.AreEqual(1, r.Elements("BucketRegion", "Bucket").Count, "BucketRegion");
+                AssertHelper.AreEqual(t.Bucket, r.Element("Prefix"), "Prefix echoed");
+
+                List<string> rootOrder = r.Xml.Root.Elements().Select(e => e.Name.LocalName).ToList();
+                AssertHelper.IsTrue(rootOrder.IndexOf("Buckets") < rootOrder.IndexOf("Prefix"), "Prefix follows Buckets: " + String.Join(",", rootOrder));
+                if (rootOrder.Contains("ContinuationToken"))
+                    AssertHelper.IsTrue(rootOrder.IndexOf("Prefix") < rootOrder.IndexOf("ContinuationToken"), "ContinuationToken follows Prefix");
+            }, token).ConfigureAwait(false);
+        }
+
+        private static async Task ChunkedBodies(TestRunner runner, CompatTarget t, CancellationToken token)
+        {
+            await runner.RunTestAsync("PUT aws-chunked with a trailer inside Transfer-Encoding chunked stores the decoded body", async (ct) =>
+            {
+                string key = t.Key("te-awschunked.txt");
+                byte[] body = System.Text.Encoding.ASCII.GetBytes("3\r\nabc\r\n0\r\nx-amz-checksum-crc32:NSRBwg==\r\n\r\n");
+                CompatResponse r = await t.SendChunkedAsync(HttpMethod.Put, key,
+                    Headers("Content-Encoding", "aws-chunked", "x-amz-decoded-content-length", "3", "x-amz-trailer", "x-amz-checksum-crc32"),
+                    body, "STREAMING-UNSIGNED-PAYLOAD-TRAILER", ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(200, r.StatusCode, "PUT status (" + r + ")");
+
+                r = await Get(t, key, ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(200, r.StatusCode, "GET status");
+                AssertHelper.AreEqual("abc", r.Text, "stored body");
+            }, token).ConfigureAwait(false);
+        }
+
+        private static async Task PostUploads(TestRunner runner, CompatTarget t, CancellationToken token)
+        {
+            await runner.RunTestAsync("POST upload with success_action_status 201 returns PostResponse without a namespace", async (ct) =>
+            {
+                string key = t.Key("post/a b.txt");
+                CompatResponse r = await t.PostFormAsync(CompatTarget.Query("key", key, "success_action_status", "201"), "local.txt", System.Text.Encoding.UTF8.GetBytes("posted"), true, ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(201, r.StatusCode, "status (" + r + ")");
+                AssertHelper.AreEqual("PostResponse", r.Xml.Root.Name.LocalName, "root");
+                AssertHelper.AreEqual("", r.Xml.Root.Name.NamespaceName, "no namespace");
+                AssertHelper.AreEqual(t.Bucket, r.Element("Bucket"), "Bucket");
+                AssertHelper.AreEqual(key, r.Element("Key"), "Key");
+                AssertHelper.IsTrue((r.Element("ETag") ?? "").StartsWith("\"", StringComparison.Ordinal), "ETag quoted");
+                AssertHelper.IsTrue((r.Element("Location") ?? "").EndsWith("/" + t.Bucket + "/" + FormEncode(key), StringComparison.Ordinal), "Location " + r.Element("Location"));
+
+                r = await Get(t, key, ct).ConfigureAwait(false);
+                AssertHelper.AreEqual("posted", r.Text, "stored body");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("POST upload without success_action_status returns 204 with ETag and Location", async (ct) =>
+            {
+                string key = t.Key("post/plain.txt");
+                CompatResponse r = await t.PostFormAsync(CompatTarget.Query("key", key), "f.txt", new byte[] { 65 }, true, ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(204, r.StatusCode, "status (" + r + ")");
+                AssertHelper.IsNotNull(r.Header("ETag"), "ETag");
+                AssertHelper.IsTrue((r.Header("Location") ?? "").EndsWith("/" + t.Bucket + "/" + FormEncode(key), StringComparison.Ordinal), "Location " + r.Header("Location"));
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("POST upload with success_action_redirect returns 303 to the URL with bucket, key, and etag", async (ct) =>
+            {
+                string key = t.Key("post/redirect.txt");
+                CompatResponse r = await t.PostFormAsync(CompatTarget.Query("key", key, "success_action_redirect", "https://example.com/done?x=1"), "f.txt", new byte[] { 65 }, true, ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(303, r.StatusCode, "status (" + r + ")");
+                string expected = "https://example.com/done?x=1&bucket=" + t.Bucket + "&key=" + FormEncode(key) + "&etag=%22";
+                AssertHelper.IsTrue((r.Header("Location") ?? "").StartsWith(expected, StringComparison.Ordinal), "Location " + r.Header("Location"));
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("POST upload without a key field returns 400 InvalidArgument", async (ct) =>
+            {
+                CompatResponse r = await t.PostFormAsync(CompatTarget.Query("acl", "private"), "f.txt", new byte[] { 65 }, true, ct).ConfigureAwait(false);
+                ExpectError(r, 400, "InvalidArgument", "key");
+                AssertHelper.AreEqual("Bucket POST must contain a field named 'key'.  If it is specified, please check the order of the fields.", r.Element("Message"), "message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("POST upload without a file part returns 400 InvalidArgument (file, 0)", async (ct) =>
+            {
+                CompatResponse r = await t.PostFormAsync(CompatTarget.Query("key", t.Key("post/nofile.txt")), null, null, true, ct).ConfigureAwait(false);
+                ExpectError(r, 400, "InvalidArgument", "file", "0");
+                AssertHelper.AreEqual("POST requires exactly one file upload per request.", r.Element("Message"), "message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("POST to the bucket with a text/plain body returns 412 PreconditionFailed", async (ct) =>
+            {
+                CompatResponse r = await t.SendAsync(HttpMethod.Post, null, null, Headers("Content-Type", "text/plain"), System.Text.Encoding.UTF8.GetBytes("key=x"), ct).ConfigureAwait(false);
+                ExpectError(r, 412, "PreconditionFailed");
+                AssertHelper.AreEqual("Bucket POST must be of the enclosure-type multipart/form-data", r.Element("Condition"), "Condition");
+            }, token).ConfigureAwait(false);
+        }
+
         #endregion
 
         #region Helpers
@@ -674,6 +868,20 @@ namespace Test.Shared.Compatibility
             AssertHelper.AreEqual(code, r.ErrorCode, "error code");
             if (argumentName != null) AssertHelper.AreEqual(argumentName, r.Element("ArgumentName"), "ArgumentName");
             if (argumentValue != null) AssertHelper.AreEqual(argumentValue, r.Element("ArgumentValue"), "ArgumentValue");
+        }
+
+        private static string FormEncode(string value)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (byte b in System.Text.Encoding.UTF8.GetBytes(value))
+            {
+                char c = (char)b;
+                if (Char.IsAsciiLetterOrDigit(c) || c == '-' || c == '_' || c == '.' || c == '*') sb.Append(c);
+                else if (c == ' ') sb.Append('+');
+                else sb.Append('%').Append(b.ToString("X2"));
+            }
+
+            return sb.ToString();
         }
 
         private static string Join(params string[] values)

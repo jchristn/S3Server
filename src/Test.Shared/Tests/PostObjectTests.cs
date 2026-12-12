@@ -79,7 +79,7 @@ namespace Test.Shared.Tests
 
                     AssertHelper.AreEqual(201, r.Status, "status");
                     AssertHelper.StringContains(r.Header("Content-Type") ?? "", "application/xml", "content type");
-                    string location = "http://" + s.Authority + "/test-bucket/a%20b.txt";
+                    string location = "http://" + s.Authority + "/test-bucket/a+b.txt";
                     AssertHelper.StringContains(r.Body, "<PostResponse><Location>" + location + "</Location><Bucket>test-bucket</Bucket><Key>a b.txt</Key><ETag>\"etag-value\"</ETag></PostResponse>", "body");
                     AssertHelper.StringDoesNotContain(r.Body, "xmlns", "no namespace");
                 }
@@ -104,8 +104,8 @@ namespace Test.Shared.Tests
 
             foreach (string[] c in new[]
             {
-                new[] { "https://example.com/done", "https://example.com/done?bucket=test-bucket&key=dir%2Fk%20x.txt&etag=%22etag-value%22" },
-                new[] { "https://example.com/done?x=1", "https://example.com/done?x=1&bucket=test-bucket&key=dir%2Fk%20x.txt&etag=%22etag-value%22" }
+                new[] { "https://example.com/done", "https://example.com/done?bucket=test-bucket&key=dir%2Fk+x.txt&etag=%22etag-value%22" },
+                new[] { "https://example.com/done?x=1", "https://example.com/done?x=1&bucket=test-bucket&key=dir%2Fk+x.txt&etag=%22etag-value%22" }
             })
             {
                 string redirect = c[0];

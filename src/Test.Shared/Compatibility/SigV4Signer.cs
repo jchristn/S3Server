@@ -67,12 +67,28 @@ namespace Test.Shared.Compatibility
         /// <param name="now">Signing time (UTC).</param>
         public static void Sign(HttpRequestMessage request, byte[] body, string accessKey, string secretKey, string region, DateTime now)
         {
+            Sign(request, body, accessKey, secretKey, region, now, null);
+        }
+
+        /// <summary>
+        /// Sign a request, using a literal x-amz-content-sha256 value (for example STREAMING-UNSIGNED-PAYLOAD-TRAILER)
+        /// instead of the body's hash when payloadHash is not null.
+        /// </summary>
+        /// <param name="request">Request whose RequestUri already carries the encoded path and canonical query.</param>
+        /// <param name="body">Request body.  Null is treated as empty.</param>
+        /// <param name="accessKey">Access key.</param>
+        /// <param name="secretKey">Secret key.</param>
+        /// <param name="region">Region.</param>
+        /// <param name="now">Signing time (UTC).</param>
+        /// <param name="payloadHash">Literal payload hash, or null to hash the body.</param>
+        public static void Sign(HttpRequestMessage request, byte[] body, string accessKey, string secretKey, string region, DateTime now, string payloadHash)
+        {
             if (request == null) throw new ArgumentNullException(nameof(request));
             if (body == null) body = Array.Empty<byte>();
 
             string amzDate = now.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
             string date = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-            string payloadHash = Hex(SHA256.HashData(body));
+            if (payloadHash == null) payloadHash = Hex(SHA256.HashData(body));
 
             request.Headers.Remove("x-amz-date");
             request.Headers.Remove("x-amz-content-sha256");
@@ -121,6 +137,23 @@ namespace Test.Shared.Compatibility
             request.Headers.TryAddWithoutValidation(
                 "Authorization",
                 "AWS4-HMAC-SHA256 Credential=" + accessKey + "/" + scope + ", SignedHeaders=" + signedHeaders + ", Signature=" + signature);
+        }
+
+        /// <summary>
+        /// Sign a browser-based POST upload policy with Signature Version 4.
+        /// </summary>
+        /// <param name="base64Policy">Base64 policy.</param>
+        /// <param name="secretKey">Secret key.</param>
+        /// <param name="date">Date, yyyyMMdd.</param>
+        /// <param name="region">Region.</param>
+        /// <returns>Hex signature.</returns>
+        public static string SignPolicy(string base64Policy, string secretKey, string date, string region)
+        {
+            byte[] key = Hmac(Encoding.UTF8.GetBytes("AWS4" + secretKey), date);
+            key = Hmac(key, region);
+            key = Hmac(key, "s3");
+            key = Hmac(key, "aws4_request");
+            return Hex(Hmac(key, base64Policy));
         }
 
         private static byte[] Hmac(byte[] key, string data)
