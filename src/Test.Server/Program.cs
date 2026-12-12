@@ -129,6 +129,7 @@
             _Server.Object.ReadTagging = ObjectReadTags;
             _Server.Object.Restore = ObjectRestore;
             _Server.Object.Write = ObjectWrite;
+            _Server.Object.Post = ObjectPost;
             _Server.Object.WriteAcl = ObjectWriteAcl;
             _Server.Object.WriteLegalHold = ObjectWriteLegalHold;
             _Server.Object.WriteRetention = ObjectWriteRetention;
@@ -203,17 +204,22 @@
 
         private static async Task<ListAllMyBucketsResult> ListBuckets(S3Context ctx)
         {
-            Console.WriteLine("ListBuckets");
+            Console.WriteLine("ListBuckets (max-buckets " + ctx.Request.MaxBuckets + ", prefix " + ctx.Request.Prefix + ")");
 
             ListAllMyBucketsResult result = new ListAllMyBucketsResult();
             result.Owner = new Owner("admin", "Administrator");
 
-            List<Bucket> buckets = new List<Bucket>()
-            {
-                new Bucket("default", DateTime.Now)
-            };
+            // Page by name: the continuation token is the last bucket name returned.
+            List<string> names = new List<string> { "default" }
+                .Where(n => ctx.Request.Prefix == null || n.StartsWith(ctx.Request.Prefix, StringComparison.Ordinal))
+                .Where(n => ctx.Request.ContinuationToken == null || String.CompareOrdinal(n, ctx.Request.ContinuationToken) > 0)
+                .OrderBy(n => n, StringComparer.Ordinal)
+                .ToList();
+            int max = ctx.Request.MaxBuckets ?? Int32.MaxValue;
 
-            result.Buckets = new Buckets(buckets);
+            result.Buckets = new Buckets(names.Take(max).Select(n => new Bucket(n, DateTime.Now) { BucketRegion = "us-west-1" }).ToList());
+            result.Prefix = ctx.Request.Prefix;
+            if (names.Count > max) result.ContinuationToken = names[max - 1];
             return result;
         }
 
@@ -647,13 +653,14 @@
         {
             Console.WriteLine("ObjectWrite      : " + ctx.Request.Bucket + "/" + ctx.Request.Key);
             Console.WriteLine("Content type     : " + ctx.Request.ContentType);
-            Console.WriteLine("Chunked transfer : " + ctx.Request.Chunked);
+            Console.WriteLine("Chunked transfer : " + ctx.Request.Chunked + " (HTTP " + ctx.Request.TransferChunked + ", aws-chunked " + ctx.Request.AwsChunked + ")");
+            Console.WriteLine("Decoded length   : " + ctx.Request.DecodedContentLength);
 
             if (ctx.Request.Chunked)
             {
                 while (true)
                 {
-                    Chunk chunk = ctx.Request.ReadChunk().Result;
+                    Chunk chunk = await ctx.Request.ReadChunk().ConfigureAwait(false);
                     Console.WriteLine(SerializationHelper.SerializeJson(chunk, true));
 
                     Console.Write(chunk.Length + ": ");
@@ -665,6 +672,9 @@
                     if (chunk.IsFinal)
                     {
                         Console.WriteLine("Final chunk encountered");
+                        if (ctx.Request.Trailers != null && ctx.Request.Trailers.Count > 0)
+                            foreach (string name in ctx.Request.Trailers.AllKeys)
+                                Console.WriteLine("Trailer          : " + name + ": " + ctx.Request.Trailers[name]);
                         break;
                     }                    
                 }
@@ -673,6 +683,26 @@
             {
                 Console.WriteLine(ctx.Request.ContentLength + ": " + ctx.Request.DataAsString);
             }
+        }
+
+        static async Task<PostObjectResult> ObjectPost(S3Context ctx)
+        {
+            Console.WriteLine("ObjectPost       : " + ctx.Request.Bucket + "/" + ctx.Request.Key);
+            Console.WriteLine("File             : " + ctx.Request.PostFileName + " (" + ctx.Request.PostFileContentType + ")");
+
+            if (ctx.Request.PostPolicy != null)
+            {
+                Error denied = ctx.Request.PostPolicy.Evaluate(ctx.Request.PostFields, ctx.Request.Bucket);
+                if (denied != null) throw new S3Exception(denied);
+            }
+
+            using (MemoryStream ms = new MemoryStream())
+            {
+                await ctx.Request.PostFile.CopyToAsync(ms).ConfigureAwait(false);
+                Console.WriteLine(ms.Length + ": " + Encoding.UTF8.GetString(ms.ToArray()));
+            }
+
+            return new PostObjectResult { ETag = "\"d41d8cd98f00b204e9800998ecf8427e\"" };
         }
 
         static async Task ObjectWriteAcl(S3Context ctx, AccessControlPolicy acp)

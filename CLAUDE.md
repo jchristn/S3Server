@@ -81,11 +81,13 @@ HTTP Request → S3Server.RequestHandler()
       then validates operation-specific parameters into S3Request.ValidationError
   → ValidationError (if any) is returned as an S3 XML error with request identifiers
       (a failure to build the context at all is written directly to the Watson context)
+  → ObjectPost only: the form fields before the file part are read (PostFields, Key, PostFile)
   → PreRequestHandler (optional - logging/metadata; sees UNAUTHENTICATED input by default)
   → Signature validation (if enabled; runs before PreRequestHandler when
       ValidateSignaturesBeforePreRequestHandler = true)
   → AuthenticatedRequestHandler (optional - only for requests that passed validation)
   → Switch on RequestType → Invoke appropriate callback
+      (RequestType Unsupported, or no callback: DefaultRequestHandler, else 501 or 405)
   → Callback returns data or throws S3Exception
   → S3Response sends HTTP response
   → PostRequestHandler (optional - for logging/metrics)
@@ -168,12 +170,13 @@ Use appropriate .NET SDK versions when building.
 
 To support virtual-hosted style URLs (`bucket.domain.com/key`):
 
-1. Use wildcard listener hostname (`*` or `+`) in WebserverSettings
-2. Must run as administrator (Windows) or with appropriate permissions
+1. Listen on an address clients reach; the hostname always comes from the Host header (S3Request.Hostname, port removed), never the bind address
+2. Wildcard listeners (`*` or `+`) need administrator rights on Windows
 3. Implement `Service.FindMatchingBaseDomain` callback:
-   - Input: hostname from HOST header
-   - Output: matching base domain (or throw KeyNotFoundException)
+   - Input: hostname from HOST header, without the port
+   - Output: matching base domain (null or KeyNotFoundException for path-style)
    - Example: input="mybucket.s3.local.gd" → output="s3.local.gd"
+   - The bare base domain itself (input="s3.local.gd") is path-style, with BaseDomain still set
 4. Configure DNS or hosts file to resolve bucket subdomains
 5. Useful test domains: `*.local.gd` or `*.fbi.com` (resolve to localhost)
 
@@ -184,8 +187,9 @@ AWS Signature V4 validation can be enabled:
 1. Set `Settings.EnableSignatures = true`
 2. Implement `Service.GetSecretKey` callback that returns base64 secret key for access key
 3. Library validates signature using AWSSignatureGenerator package
-4. Only V4 signatures are supported (V2 returns error)
-5. Chunk signature validation is NOT yet supported
+4. V4 is always supported, including the `UNSIGNED-PAYLOAD`, `STREAMING-AWS4-HMAC-SHA256-PAYLOAD`, and `STREAMING-UNSIGNED-PAYLOAD-TRAILER` payload hashes; V2 requires `EnableSignatureV2`. V2 subresource values (`response-*` overrides) are signed decoded, so S3Server recomputes the V2 signature over a decoded canonical resource (AWSSignatureGenerator keeps them encoded)
+5. POST upload policies are verified (SigV4 and V2) before PreRequestHandler-dependent steps, per the same ordering setting
+6. Chunk signature validation is NOT yet supported
 
 ## Notable Dependencies
 
@@ -261,7 +265,16 @@ OperationLimitsSettings.MaxPutObjectSize controls maximum object size for PutObj
 
 ## Chunked Transfer Encoding
 
-When handling chunked uploads (detected via `ctx.Request.Chunked` property), use `ctx.Request.ReadChunk()` to read chunks iteratively. Each chunk has a `Length`, `Data`, and `IsFinal` property. Continue reading until `IsFinal` is true. This is commonly used by AWS CLI for streaming uploads.
+Two layers: HTTP `Transfer-Encoding: chunked` (`TransferChunked`, removed by `HttpChunkedRequestStream`, so `Data` is the entity body) and `aws-chunked` (`AwsChunked`, decoded by `AwsChunkReader` in `ReadChunk`, trailers into `Trailers`). `Chunked` is either. `ReadChunk()` returns the innermost layer's chunks until `IsFinal`. S3Context never disposes the request stream (Watson owns it); a body read to its end keeps the connection alive. Body failures surface through the internal `BodyError` (IncompleteBody, EntityTooLarge).
+
+## Recent Changes in v8.2.0
+
+- Chunked request bodies de-framed and aws-chunked decoded with trailers; S3Context no longer disposes the request stream
+- ListBuckets paging (MaxBuckets, Prefix, BucketRegion, ContinuationToken); partNumber reads (RequestedPartNumber, PartsCount, ContentRangeStart, InvalidPartNumber)
+- Ownership controls callbacks; S3Subresources tables route unknown-to-S3Server subresources to `Unsupported` (501/405) and bucket subresources on object requests to the bucket request
+- Host-header virtual hosting; bare base domain is path-style
+- Browser POST uploads (ObjectPost, Object.Post, PostPolicy, PostFormReader)
+- SigV2 response-* presign fix; STREAMING-UNSIGNED-PAYLOAD-TRAILER accepted
 
 ## Recent Changes in v8.1.0
 

@@ -347,25 +347,31 @@ Keep the callback narrow. For example, a public-read object should allow `Object
 Support bucket names in hostnames (`http://bucket.s3.local/key` instead of `http://s3.local/bucket/key`):
 
 ```csharp
-// 1. Use wildcard listener (requires admin privileges on Windows)
-settings.Webserver.Hostname = "*"; // or "+" or "0.0.0.0"
+// 1. Listen on an address clients can reach.  Any bind address works: the hostname is taken from the
+//    Host header, never from the address the server is bound to.
+settings.Webserver.Hostname = "*"; // or "+", "0.0.0.0", or a specific address
 
-// 2. Implement base domain finder
+// 2. Implement base domain finder (called on every request; must be thread-safe)
 server.Service.FindMatchingBaseDomain = (hostname) =>
 {
-    // Input: "mybucket.s3.local.gd"
-    // Output: "s3.local.gd" (the base domain)
+    // Input: the Host header without its port, for example "mybucket.s3.local.gd"
+    // Output: "s3.local.gd" (the base domain), or null for a path-style request
 
-    if (hostname.EndsWith(".s3.local.gd"))
-        return "s3.local.gd";
+    foreach (string domain in new[] { "s3.local.gd", "s3.example.com" })
+    {
+        if (hostname.Equals(domain, StringComparison.OrdinalIgnoreCase)
+            || hostname.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase))
+            return domain;
+    }
 
-    if (hostname.EndsWith(".s3.example.com"))
-        return "s3.example.com";
-
-    // No match found - will be treated as path-style
-    throw new KeyNotFoundException($"No base domain for {hostname}");
+    return null;
 };
 ```
+
+- The labels before the base domain are the bucket, and may contain dots: `my.bucket.s3.example.com` is bucket `my.bucket`.
+- The bare base domain (`s3.example.com` itself) names no bucket and is path-style, as `s3.amazonaws.com` is: `GET /` is ListBuckets and `PUT /bucket` is CreateBucket. `ctx.Request.BaseDomain` is still set.
+- Keys are URL-decoded as Amazon S3 decodes them, in both styles: `%2F` is `/`, and `+` in the path is a space.
+- `ctx.Request.Hostname` is the `Host` header's hostname without its port; `ctx.Request.Host` is the header as sent.
 
 **DNS Configuration:**
 - Configure DNS or `hosts` file to resolve bucket subdomains
@@ -452,7 +458,7 @@ server.Object.Write = async (ctx) =>
 
 | Callback | Description | Method | URL | Response Type |
 |----------|-------------|--------|-----|---------------|
-| `Service.ListBuckets` | List all buckets | GET | `/` | `ListAllMyBucketsResult` |
+| `Service.ListBuckets` | List buckets (paged with `MaxBuckets` and `ContinuationToken`, filtered by `Prefix` and `BucketRegion`) | GET | `/` | `ListAllMyBucketsResult` |
 | `Service.ServiceExists` | Check service and return region | HEAD | `/` | `string` (region) |
 | `Service.FindMatchingBaseDomain` | Find base domain for virtual hosting | N/A | N/A | `string` (base domain) |
 | `Service.GetSecretKey` | Get secret key for access key (auth) | N/A | N/A | `string` (secret key) |
@@ -482,6 +488,13 @@ server.Object.Write = async (ctx) =>
 | `Bucket.WriteWebsite` | Set website config | PUT | `/[bucket]?website` | `void` |
 | `Bucket.DeleteWebsite` | Delete website config | DELETE | `/[bucket]?website` | `void` |
 | `Bucket.ReadMultipartUploads` | List multipart uploads | GET | `/[bucket]?uploads` | `ListMultipartUploadsResult` |
+| `Bucket.ReadOwnershipControls` | Get ownership controls (throw `OwnershipControlsNotFoundError` when none) | GET | `/[bucket]?ownershipControls` | `OwnershipControls` |
+| `Bucket.WriteOwnershipControls` | Set ownership controls | PUT | `/[bucket]?ownershipControls` | `void` |
+| `Bucket.DeleteOwnershipControls` | Delete ownership controls | DELETE | `/[bucket]?ownershipControls` | `void` (204) |
+
+**ListBuckets paging.** `ctx.Request.MaxBuckets` (`max-buckets`, 1 to 10000, null when absent), `ContinuationToken`, `Prefix`, and `BucketRegion` reach the callback. An invalid `max-buckets` is answered with Amazon S3's `400 InvalidArgument` before the callback runs. Set `ListAllMyBucketsResult.ContinuationToken` when there are more buckets and `Prefix` to echo the request's prefix; both are omitted when null. `Bucket.BucketRegion` and `Bucket.BucketArn` are written after `CreationDate` when set. The continuation token is opaque to S3Server: rejecting an invalid one (Amazon S3 sends `400 InvalidArgument`, "The continuation token provided is incorrect") is the callback's job.
+
+**Subresources S3Server does not route.** A request naming an Amazon S3 subresource that has no callback in S3Server (for example `?cors`, `?policy`, `?lifecycle`, `?encryption`) is never handled as the plain bucket or object operation: `DELETE /bucket?cors` does not delete the bucket. Its `RequestType` is `Unsupported` and `ctx.Request.UnsupportedSubresource` names the subresource; it reaches `DefaultRequestHandler` when one is set, and is otherwise answered with `501 NotImplemented`, or with Amazon S3's `405 MethodNotAllowed` (with `Method` and `ResourceType`) when Amazon S3 does not accept the method on that subresource (for example `DELETE /bucket?versioning`). Unknown querystring parameters are ignored as on Amazon S3 (`GET /bucket?foo` is ListObjects). A bucket subresource named on an object request is that bucket request with `Key` null, as on Amazon S3 (`GET /bucket/key?versioning` is GetBucketVersioning).
 
 ### Object Callbacks
 
@@ -506,6 +519,7 @@ server.Object.Write = async (ctx) =>
 | `Object.DeleteMultiple` | Delete multiple objects | POST | `/[bucket]?delete` | `DeleteResult` |
 | `Object.Restore` | Restore archived object | POST | `/[bucket]/[key]?restore` | `RestoreObjectResult` |
 | `Object.SelectContent` | S3 Select query | POST | `/[bucket]/[key]?select&select-type=2` | `void` |
+| `Object.Post` | Browser-based POST upload (form) | POST | `/[bucket]` with `multipart/form-data` | `PostObjectResult` |
 
 \* `ReadRange` is triggered when a valid single-range `Range` header is present. A `Range` header that cannot be parsed (multiple ranges, a unit other than `bytes`, non-numeric bounds, or `last < first`) is ignored, as Amazon S3 does, and the request is served by `Object.Read` with `200`.
 
@@ -520,6 +534,8 @@ When `TotalSize` is set, S3Server applies Amazon S3's range rules itself, so a `
 - `Content-Range` describes the bytes actually returned, so `bytes=0-100` on a 10-byte object is answered with `bytes 0-9/10`.
 
 `HEAD` honors `Range` the same way: `206` with `Content-Range` and the length of the range, or `416`.
+
+**Part reads.** A GetObject or HeadObject with `partNumber` sets `ctx.Request.RequestedPartNumber` (null when the parameter is absent; `PartNumber` still defaults to 1). Return the part: set `Size` to its length, `ContentRangeStart` to its offset in the object, `TotalSize` to the object's size, and `PartsCount` to the number of parts for an object uploaded in parts (leave it null for an object uploaded in one request, as Amazon S3 does). S3Server answers `206` with `Content-Range` and `x-amz-mp-parts-count`; an empty object is a plain `200`. For a part past the last one, throw `S3Exception` with `ErrorCode.InvalidPartNumber` (`416`) and set `Error.ActualPartCount`; `PartNumberRequested` is filled in. `partNumber` together with a `Range` header is answered with `400 InvalidRequest` before any callback runs. `ObjectMetadata.PartsCount`, `ContentRangeStart`, and `TotalSize` do the same for `HEAD`.
 
 `Object.WriteAcl` and `Bucket.WriteAcl` receive a `null` policy when the request has no body, which is how canned ACLs (`x-amz-acl`) and grant headers (`x-amz-grant-*`) arrive. Read those headers with `ctx.Request.RetrieveHeaderValue`. A body that is present but not valid XML is rejected with `MalformedACLError`, as Amazon S3 does.
 
@@ -576,6 +592,9 @@ string TraceId                // Trace ID for debugging
 // Request type and style
 S3RequestType RequestType     // Enum: ServiceExists, BucketWrite, ObjectRead, etc.
 S3RequestStyle RequestStyle   // PathStyle or VirtualHostedStyle
+string Hostname               // Host header's hostname without its port
+string BaseDomain             // Base domain found by Service.FindMatchingBaseDomain, or null
+string UnsupportedSubresource // For RequestType Unsupported, the subresource named (for example "cors")
 
 // S3 resource identifiers
 string Bucket                 // Bucket name
@@ -590,9 +609,14 @@ S3SignatureVersion SignatureVersion // Version2, Version4, or Unknown
 // Content details
 long ContentLength            // Request body size
 string ContentType            // Content type
-Stream Data                   // Request body stream
+Stream Data                   // Entity body, without HTTP chunk framing (not disposed by S3Server)
 string DataAsString           // Request body as string (fully reads stream)
 byte[] DataAsBytes            // Request body as bytes (fully reads stream)
+bool Chunked                  // Either chunk layer below is present
+bool TransferChunked          // HTTP/1.1 Transfer-Encoding: chunked
+bool AwsChunked               // aws-chunked body (Content-Encoding: aws-chunked or a STREAMING-* payload hash)
+long? DecodedContentLength    // x-amz-decoded-content-length
+NameValueCollection Trailers  // aws-chunked trailing headers, after ReadChunk returns the final chunk
 
 // Range requests
 long? RangeStart              // Start byte for range request
@@ -618,14 +642,24 @@ int MaxKeys                   // Maximum keys to return (default 1000)
 string Prefix                 // Object key prefix filter
 string Delimiter              // Delimiter for grouping
 string Marker                 // Pagination marker
-string ContinuationToken      // Continuation token for v2 listing
+string ContinuationToken      // Continuation token for v2 listing and ListBuckets
+int? MaxBuckets               // max-buckets for ListBuckets (1 to 10000), null when absent
+string BucketRegion           // bucket-region filter for ListBuckets
 string StartAfter             // start-after for v2 listing
 bool FetchOwner               // fetch-owner=true for v2 listing
 
 // Multipart upload
 string UploadId               // Multipart upload ID
-int PartNumber                // Part number for multipart upload
+int PartNumber                // Part number for multipart upload (defaults to 1)
+int? RequestedPartNumber      // partNumber on GetObject/HeadObject, null when absent
 int MaxParts                  // Maximum parts to return
+
+// Browser-based POST uploads (ObjectPost)
+NameValueCollection PostFields // Form fields before the file part, names matched without regard to case
+Stream PostFile               // The file part, streamed
+string PostFileName           // filename of the file part
+string PostFileContentType    // Content-Type of the file part
+PostPolicy PostPolicy         // Decoded policy (signature verified when signatures are enabled)
 
 // Permissions
 S3PermissionType PermissionsRequired // Permission needed for this operation
@@ -635,7 +669,8 @@ bool HeaderExists(string key)
 bool QuerystringExists(string key)
 string RetrieveHeaderValue(string key)
 string RetrieveQueryValue(string key)   // URL-decoded value, or null if absent
-Task<Chunk> ReadChunk()       // Read chunk for chunked transfer encoding
+Task<Chunk> ReadChunk()       // Read the next chunk of the innermost chunk layer (see Chunked Transfer Encoding)
+Task<Chunk> ReadChunk(CancellationToken token)
 ```
 
 Use `RetrieveQueryValue` for querystring parameters S3Server does not parse. It returns decoded values (`a%2Fb%20c` becomes `a/b c`). `ctx.Http.Request.Query.Elements` holds the raw, percent-encoded values.
@@ -647,7 +682,8 @@ Querystring parameters are validated only by the operations that use them, with 
 | `max-keys` | ListObjects, ListObjectsV2, ListObjectVersions | negative, non-integer, out of range |
 | `max-uploads` | ListMultipartUploads | negative, non-integer, out of range |
 | `max-parts`, `part-number-marker` | ListParts | negative, non-integer, out of range |
-| `partNumber` | GetObject, HeadObject, UploadPart, UploadPartCopy | anything other than 1 to 10000 |
+| `max-buckets` | ListBuckets | anything other than 1 to 10000 (an empty value is ignored) |
+| `partNumber` | GetObject, HeadObject, UploadPart, UploadPartCopy | anything other than 1 to 10000; with a `Range` header, `400 InvalidRequest` |
 | `encoding-type` | the listing operations | anything other than `url` |
 
 Other operations ignore these parameters, as Amazon S3 does (for example, `GET /bucket/key?max-keys=abc` returns the object). The error is also available to handlers as `ctx.Request.ValidationError`.
@@ -797,38 +833,36 @@ await client.PutObjectAsync(new PutObjectRequest
 
 ### Chunked Transfer Encoding
 
-Handle chunked uploads (e.g., AWS CLI streaming uploads):
+A request body can carry two chunk layers, separately or nested:
+
+- HTTP/1.1 `Transfer-Encoding: chunked` (`ctx.Request.TransferChunked`). S3Server removes this framing: `ctx.Request.Data` is the entity body, so a callback that just reads `Data` works unchanged.
+- `aws-chunked` (`ctx.Request.AwsChunked`), sent by AWS SDKs for streaming SigV4 (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD`) and for uploads with a trailing checksum (`STREAMING-UNSIGNED-PAYLOAD-TRAILER`), with or without `Transfer-Encoding: chunked` around it. `Data` holds the aws-chunked frames; `ReadChunk` decodes them, and after the final chunk `ctx.Request.Trailers` holds the trailing headers (for example `x-amz-checksum-crc32`).
+
+`ctx.Request.Chunked` is true when either layer is present. `ReadChunk` returns the chunks of the innermost layer, so the same loop handles every case; the stored size is `ctx.Request.DecodedContentLength` when the client sent it:
 
 ```csharp
 server.Object.Write = async (ctx) =>
 {
-    if (ctx.Request.Chunked)
+    using (FileStream fs = File.Create(PathFor(ctx.Request.Bucket, ctx.Request.Key)))
     {
-        List<byte[]> chunks = new List<byte[]>();
-
-        while (true)
+        if (ctx.Request.Chunked)
         {
-            Chunk chunk = await ctx.Request.ReadChunk();
-
-            if (chunk.Length > 0)
+            while (true)
             {
-                chunks.Add(chunk.Data);
+                Chunk chunk = await ctx.Request.ReadChunk();
+                if (chunk.Length > 0) await fs.WriteAsync(chunk.Data, 0, chunk.Length);
+                if (chunk.IsFinal) break;
             }
-
-            if (chunk.IsFinal)
-                break;
         }
-
-        byte[] completeData = CombineChunks(chunks);
-        SaveObject(ctx.Request.Bucket, ctx.Request.Key, completeData);
-    }
-    else
-    {
-        // Non-chunked upload
-        SaveObject(ctx.Request.Bucket, ctx.Request.Key, ctx.Request.DataAsBytes);
+        else
+        {
+            await ctx.Request.Data.CopyToAsync(fs);
+        }
     }
 };
 ```
+
+S3Server does not dispose `ctx.Request.Data`; the connection owns it. A body read to its end lets the connection be reused. A body that ends early (the client closed the connection, or a chunk is malformed) is answered `400 IncompleteBody`, and a `Transfer-Encoding: chunked` body without a decoded length that exceeds `OperationLimits.MaxPutObjectSize` is answered `400 EntityTooLarge`.
 
 ### Multipart Upload Implementation
 
@@ -949,10 +983,33 @@ When exceeded, S3Server automatically returns `EntityTooLarge` error.
 
 **Note:** Multipart upload parts are not subject to this limit individually.
 
+### Browser-Based POST Uploads
+
+HTML forms and presigned POSTs (boto3 `generate_presigned_post`, the JavaScript SDK's `createPresignedPost`) send `POST /bucket` with a `multipart/form-data` body. S3Server reads the fields before the file part (limited to `OperationLimits.MaxPostFormFieldsSize`, 20 KB by default), sets `Key` (with `${filename}` replaced), verifies the policy signature when signatures are enabled, and calls `Object.Post` with the file part as a stream:
+
+```csharp
+server.Object.Post = async (ctx) =>
+{
+    // The signature is verified; the policy's conditions are the application's to enforce.
+    Error denied = ctx.Request.PostPolicy?.Evaluate(ctx.Request.PostFields, ctx.Request.Bucket);
+    if (denied != null) throw new S3Exception(denied);
+
+    using (FileStream fs = File.Create(PathFor(ctx.Request.Bucket, ctx.Request.Key)))
+        await ctx.Request.PostFile.CopyToAsync(fs);
+
+    return new PostObjectResult { ETag = "\"" + ComputeMd5(ctx.Request.Bucket, ctx.Request.Key) + "\"" };
+};
+```
+
+The response follows Amazon S3: `success_action_redirect` gives `303` to that URL with `bucket`, `key`, and `etag` added; `success_action_status` `200` or `201` (with a `PostResponse` body) is honored; anything else is `204`. Content-length-range in the policy is checked by `Evaluate` when the file length is passed in.
+
 ## Known Limitations
 
-- **Chunk signature validation**: Not yet supported for chunked transfer encoding with AWS Signature V4
-- **Behavior that depends on stored data is left to callbacks**: for example, `GET /bucket/key?partNumber=N` on a multipart object (Amazon S3 returns that part with `206` and `x-amz-mp-parts-count`), versioning semantics, and bucket CORS configurations
+- **Chunk signature validation**: the per-chunk signatures of `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` bodies are not verified (the request signature is), and aws-chunked trailer checksums are exposed in `Trailers` but not verified
+- **Plain `Transfer-Encoding: chunked`** without aws-chunked is accepted; Amazon S3 answers `501 NotImplemented`
+- **POST uploads**: a second file part is not detected, and a signed form without a policy is answered `403 AccessDenied` (Amazon S3 answers `500`)
+- **Subresources with no callback** on an object write or delete (for example `PUT /bucket/key?cors`) are answered `501` or reach `DefaultRequestHandler`; Amazon S3 applies them to the bucket
+- **Behavior that depends on stored data is left to callbacks**: for example, which part a `partNumber` read returns, versioning semantics, and bucket CORS configurations
 
 The following S3 operations are not exposed through callbacks (may be added in future releases):
 
@@ -1053,6 +1110,14 @@ Have a feature request or found an issue? Please [file an issue on GitHub](https
 ## Version History
 
 Refer to [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
+
+## New in v8.2.0
+
+- `Transfer-Encoding: chunked` bodies are de-framed into `Data`, aws-chunked inside them is decoded with trailers, and the request stream is no longer disposed by S3Server
+- ListBuckets paging (`MaxBuckets`, `ContinuationToken`, `Prefix`, `BucketRegion`), `partNumber` part reads with `InvalidPartNumber`, ownership controls callbacks, and browser-based POST uploads (`Object.Post`)
+- Subresources with no callback are never handled as plain bucket or object operations, and a bucket subresource on an object request is the bucket request
+- Virtual-hosted-style matching uses the `Host` header, and the bare base domain is path-style
+- SigV2 presigned URLs with `response-*` overrides and SigV4 `STREAMING-UNSIGNED-PAYLOAD-TRAILER` requests verify correctly; see [CHANGELOG.md](CHANGELOG.md)
 
 ## New in v8.1.5
 
