@@ -1,7 +1,6 @@
 # S3Server Plan for PepperX (after 8.1.5)
 
-Status: **Draft for maintainer review** (2026-12-12). Nothing here is implemented. Baseline: S3Server `8.1.5` at commit
-`5fddb22`, Watson `8.0.4` (`~/Code/WatsonWebserver` at `c6952fe`). Line numbers refer to those commits.
+Status: implemented in S3Server `8.2.0` (2026-12-12; see CHANGELOG.md). PX-1 to PX-6, the L4 sweep, and the SigV2 `response-*` fix are done, and the Compatibility scenarios added for them pass against both Amazon S3 (us-west-1) and S3Server. Departures from this plan, all recorded against Amazon S3: a bucket subresource on an object request is routed as that bucket request (`GET /bucket/key?versioning` is GetBucketVersioning), not ignored; POST upload `Location` and redirect URLs form-encode the key (space as `+`); and SigV4 `STREAMING-UNSIGNED-PAYLOAD-TRAILER` requests are now verified. Known differences that remain are listed under Known Limitations in README.md. Baseline: S3Server `8.1.5` at commit `5fddb22`, Watson `8.0.4` (`~/Code/WatsonWebserver` at `c6952fe`). Line numbers refer to those commits.
 
 PepperX is moving its S3 surface closer to Amazon S3 (`~/Code/PepperX/S3_IMPROVEMENTS_PLAN.md`). Its decision D8 says
 library changes are made, tested, and released here first, and PepperX then bumps its package reference; PepperX does

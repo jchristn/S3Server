@@ -1,6 +1,10 @@
 # Change Log
 
-## Unreleased
+## Current Version
+
+v8.2.0 (2026-12-12)
+
+Chunked request bodies, ListBuckets paging, part reads, ownership controls, subresource routing, Host-header virtual hosting, browser-based POST uploads, and two signature fixes. Every Amazon S3 behavior below was recorded from Amazon S3 (us-west-1). Additive minor release: no public API is removed; see "Changed" for behavior that differs from 8.1.5.
 
 Fixed
 
@@ -47,8 +51,6 @@ Tests
 - New ServerApi suites: `ChunkedRequestBody`, `ListBucketsPaging`, `PartNumberRead`, `SubresourceRouting`, `VirtualHosting`, `PostObject` (including forms recorded from boto3 `generate_presigned_post` for SigV4 and SigV2), plus SigV2 response-override cases in the `SignatureV2` suite
 - New Compatibility scenarios, recorded against Amazon S3 (us-west-1) on 2026-12-12 and passing against both Amazon S3 and S3Server: part reads, subresource routing and `405 MethodNotAllowed`, ListBuckets `max-buckets` and element order, `aws-chunked` inside `Transfer-Encoding: chunked` signed with `STREAMING-UNSIGNED-PAYLOAD-TRAILER`, and POST uploads (201, 204, 303, missing key, missing file, non-multipart body)
 - Compatibility failure output redacts the access key ID and string to sign that Amazon S3 signature errors echo
-
-## Current Version
 
 v8.1.5
 
