@@ -368,10 +368,22 @@ Amazon S3 serves path-style on its bare endpoint, and PepperX's S17.1 requires p
 host. An application can avoid it only by returning null for the bare domain from its callback, which nothing
 documents.
 
+A second problem, found while implementing PepperX S17 on S3Server 8.1.2: the request URL S3Server parses the host
+from is built by Watson from the listener's bind address, not from the `Host` header. On a listener bound to
+`127.0.0.1` or `*`, a request to `mybucket.s3.example.com` therefore reaches `FindMatchingBaseDomain` with the bind
+host, never matches, and is served path-style, so virtual-hosted addressing cannot work at all without a workaround.
+PepperX works around it in its pre-request handler (`S3ProtocolHandler.UseHostHeader`), which rewrites
+`ctx.Request.Url.Full` from the `Host` header when that host matches a configured base domain. Confirm where the
+bind address enters the URL (Watson or S3Server) before choosing the fix.
+
 ### Proposed behavior
 
 When the host minus the base domain is empty, the request is path-style, with `BaseDomain` still set. Document in
 the callback's XML documentation that it may return a base domain for a host equal to it.
+
+Take the host for virtual-hosted matching from the `Host` header (falling back to the URL host only when the header
+is absent), so an application needs no URL rewrite. If the bind address comes from Watson, fix it there instead and
+take the Watson release in this one.
 
 Separately, verify one decoding detail against Amazon S3 while here: `Key` is decoded with `WebUtility.UrlDecode`
 (`:1361`, `:1367`), which turns `+` into a space. Record what Amazon S3 does for `GET /bucket/a+b` (path-style and
