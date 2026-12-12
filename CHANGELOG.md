@@ -2,6 +2,16 @@
 
 ## Current Version
 
+v8.1.5
+
+Updates Watson to 8.0.4. No S3Server API is removed or changed.
+
+- Dependency update: Watson 8.0.2 to 8.0.4, which fixes these server problems:
+  - With HTTP/2 enabled, a client canceling one request could drop its whole connection, failing every other request on it
+  - With HTTP/3 enabled, `Start()` could leave HTTP/3 unresponsive until the server was restarted
+  - Calling `Stop()` and then `Start()` could leave the server marked as not listening
+  - `RequestAborted` and `RequestorDisconnected` could each be raised twice for one request
+
 v8.1.4
 
 Updates Watson to 8.0.2, which disposes response streams however a send ends. No S3Server API is removed or changed.
