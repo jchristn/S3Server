@@ -2,6 +2,15 @@
 
 ## Current Version
 
+v8.1.4
+
+Updates Watson to 8.0.2, which disposes response streams however a send ends. No S3Server API is removed or changed.
+
+- Dependency update: Watson 7.2.2 to 8.0.2. It also brings `System.Text.Json` 10.0.16, which resolves [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg) and [GHSA-mr7c-36pq-2g89](https://github.com/advisories/GHSA-mr7c-36pq-2g89)
+- `S3Response.Send(long, Stream)` leaves the request body stream (`ctx.Http.Request.Data`) open, matching Watson: it belongs to the connection. Every other stream is still disposed
+- Watson 8 is a major version. Check its [upgrade notes](https://github.com/dotnet/WatsonWebserver/blob/main/CHANGELOG.md#upgrading-to-800) if you use Watson directly. Within S3Server, `PreserveWebserverDefaultHeaders = true` now sends only the CORS headers by default, because Watson no longer has `Accept`, `Accept-Language`, `Accept-Charset`, `Cache-Control`, or `Host` defaults; add any you need to `Webserver.Headers.DefaultHeaders`
+- Tests: streams sent from `PreRequestHandler`, and request body echo over a kept-alive connection
+
 v8.1.3
 
 Fixes a stream leak. No public API is removed or changed.

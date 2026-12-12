@@ -126,8 +126,9 @@
         /// When false, headers Amazon S3 does not send are removed from the webserver's default response headers when the
         /// server is constructed: the request-only headers Host, Accept, Accept-Language, and Accept-Charset, the blanket
         /// Cache-Control, the CORS Access-Control-* headers (see EmitCorsHeaders), and Connection when the webserver has
-        /// keep-alive enabled.  When true, the webserver's default headers are sent unmodified on every response, as in
-        /// versions prior to 7.4.0.  This value is only read when the S3Server is constructed.  Default is false.
+        /// keep-alive enabled.  When true, the webserver's default headers are sent unmodified on every response.
+        /// As of Watson 8 those are only the CORS headers, plus any the application adds to
+        /// Webserver.Headers.DefaultHeaders.  This value is only read when the S3Server is constructed.  Default is false.
         /// </summary>
         public bool PreserveWebserverDefaultHeaders { get; set; } = false;
 

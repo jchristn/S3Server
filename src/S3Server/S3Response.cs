@@ -140,6 +140,7 @@
 
         private HttpResponseBase _HttpResponse = null;
         private S3Request _S3Request = null;
+        private Stream _RequestData = null;
         private bool _IsHead = false;
 
         #endregion
@@ -164,6 +165,7 @@
 
             _HttpResponse = ctx.Http.Response;
             _S3Request = ctx.Request;
+            _RequestData = ctx.Http.Request?.Data;
             _IsHead = ctx.Http != null && ctx.Http.Request != null && ctx.Http.Request.Method == HttpMethod.HEAD;
         }
 
@@ -243,7 +245,7 @@
         /// The stream is always disposed, including when the content length is zero, sending fails, or the requestor disconnects.
         /// </summary>
         /// <param name="contentLength">Content length.</param>
-        /// <param name="stream">Stream containing data.  Disposed by this method.</param>
+        /// <param name="stream">Stream containing data.  Disposed by this method, unless it is the request body stream.</param>
         /// <returns>True if successful.</returns>
         public async Task<bool> Send(long contentLength, Stream stream)
         {
@@ -266,9 +268,10 @@
             }
             finally
             {
-                // Watson disposes the stream only after sending all of it.  Applications release locks and file
-                // handles on disposal, so do it however the send ends; disposing a stream twice is harmless.
-                stream?.Dispose();
+                // Watson disposes the streams it is given, but not one that never reaches it, such as for a zero-byte
+                // object.  Applications release locks and file handles on disposal, so do it however the send ends;
+                // disposing a stream twice is harmless.  The request body stream belongs to the connection.
+                if (stream != null && !ReferenceEquals(stream, _RequestData)) stream.Dispose();
             }
         }
 

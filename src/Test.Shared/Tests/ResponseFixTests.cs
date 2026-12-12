@@ -245,7 +245,7 @@ namespace Test.Shared.Tests
                 AssertHelper.AreEqual("max-age=60", values[0], "Cache-Control value");
             }, token).ConfigureAwait(false);
 
-            await runner.RunTestAsync("PreserveWebserverDefaultHeaders restores the previous header set", async (ct) =>
+            await runner.RunTestAsync("PreserveWebserverDefaultHeaders sends the webserver default headers on every response", async (ct) =>
             {
                 int port = S3TestServer.GetAvailablePort();
                 S3ServerSettings settings = new S3ServerSettings();
@@ -253,6 +253,7 @@ namespace Test.Shared.Tests
                 settings.Webserver.Port = port;
                 settings.Webserver.Ssl.Enable = false;
                 settings.PreserveWebserverDefaultHeaders = true;
+                settings.Webserver.Headers.DefaultHeaders["Cache-Control"] = "no-cache";
 
                 using (S3Server legacy = new S3Server(settings))
                 using (HttpClient client = new HttpClient())
@@ -266,8 +267,9 @@ namespace Test.Shared.Tests
                     AssertHelper.StatusCodeEquals(HttpStatusCode.OK, response, "legacy ListBuckets");
 
                     HashSet<string> names = HeaderNames(response);
-                    AssertHelper.IsTrue(names.Contains("Cache-Control"), "Cache-Control restored");
-                    AssertHelper.IsTrue(names.Contains("Accept-Language"), "Accept-Language restored");
+                    AssertHelper.IsTrue(names.Contains("Cache-Control"), "application-set Cache-Control preserved");
+                    AssertHelper.IsTrue(names.Contains("Access-Control-Allow-Origin"), "CORS default preserved");
+                    AssertHelper.IsFalse(names.Contains("Accept-Language"), "Watson no longer sends request-only headers");
 
                     legacy.Stop();
                 }

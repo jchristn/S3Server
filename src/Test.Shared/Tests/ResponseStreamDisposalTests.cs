@@ -111,6 +111,75 @@ namespace Test.Shared.Tests
                 AssertHelper.StatusCodeEquals(HttpStatusCode.InternalServerError, response, "missing TotalSize");
                 await AssertDisposedAsync(stream).ConfigureAwait(false);
             }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("S3Response.Send disposes a stream sent from PreRequestHandler", async (ct) =>
+            {
+                TrackedStream stream = new TrackedStream(0);
+                server.Server.Settings.PreRequestHandler = async (ctx) =>
+                {
+                    ctx.Response.StatusCode = 200;
+                    await ctx.Response.Send(0, stream).ConfigureAwait(false);
+                    return true;
+                };
+
+                HttpResponseMessage response = await GetAsync(server, null, ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(HttpStatusCode.OK, response, "pre-request handler");
+                await AssertDisposedAsync(stream).ConfigureAwait(false);
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("S3Response.Send of the request body leaves the connection open for the next request", async (ct) =>
+            {
+                S3ServerSettings settings = new S3ServerSettings();
+                settings.Webserver.Hostname = "127.0.0.1";
+                settings.Webserver.Port = S3TestServer.GetAvailablePort();
+                settings.Webserver.Ssl.Enable = false;
+                settings.Webserver.IO.EnableKeepAlive = true;
+                settings.PreRequestHandler = async (ctx) =>
+                {
+                    ctx.Response.StatusCode = 200;
+                    await ctx.Response.Send(ctx.Http.Request.ContentLength, ctx.Http.Request.Data).ConfigureAwait(false);
+                    return true;
+                };
+
+                // One raw connection, so a closed connection cannot be hidden by the client opening another.
+                using (S3Server keepAlive = new S3Server(settings))
+                using (TcpClient client = new TcpClient())
+                {
+                    keepAlive.Start();
+                    await client.ConnectAsync("127.0.0.1", settings.Webserver.Port).ConfigureAwait(false);
+                    NetworkStream network = client.GetStream();
+
+                    foreach (string body in new[] { "first", "", "third" })
+                    {
+                        byte[] request = Encoding.ASCII.GetBytes("PUT /" + server.Bucket + "/echo.bin HTTP/1.1\r\nHost: 127.0.0.1:" + settings.Webserver.Port + "\r\nContent-Length: " + body.Length + "\r\n\r\n" + body);
+                        await network.WriteAsync(request, 0, request.Length, ct).ConfigureAwait(false);
+                        string response = await ReadResponseAsync(network, body.Length, ct).ConfigureAwait(false);
+                        AssertHelper.StartsWith(response, "HTTP/1.1 200", "echo status for '" + body + "'");
+                        AssertHelper.IsTrue(response.EndsWith("\r\n\r\n" + body, StringComparison.Ordinal), "echo body for '" + body + "'");
+                    }
+                }
+            }, token).ConfigureAwait(false);
+        }
+
+        private static async Task<string> ReadResponseAsync(NetworkStream network, int bodyLength, CancellationToken token)
+        {
+            StringBuilder received = new StringBuilder();
+            byte[] buffer = new byte[4096];
+
+            using (CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                cts.CancelAfter(5000);
+
+                while (true)
+                {
+                    int headerEnd = received.ToString().IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                    if (headerEnd >= 0 && received.Length >= headerEnd + 4 + bodyLength) return received.ToString();
+
+                    int read = await network.ReadAsync(buffer, 0, buffer.Length, cts.Token).ConfigureAwait(false);
+                    if (read < 1) throw new IOException("The server closed the connection.");
+                    received.Append(Encoding.ASCII.GetString(buffer, 0, read));
+                }
+            }
         }
 
         private static S3Object Build(long size, Stream stream)

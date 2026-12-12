@@ -114,7 +114,7 @@ Settings must be configured BEFORE starting the server:
 - `AuthenticatedRequestHandler`: Called after signature validation and before routing (return true to terminate)
 - `ValidateSignaturesBeforePreRequestHandler`: Run signature validation before PreRequestHandler (default false)
 - `RouteSuffixRangesToReadRange`: Route `bytes=-N` to Object.ReadRange (default true)
-- `PreserveWebserverDefaultHeaders`: Keep Watson's Host/Accept/Accept-Language/Accept-Charset/Cache-Control/CORS default response headers on every response (default false)
+- `PreserveWebserverDefaultHeaders`: Send Watson's default response headers (CORS only as of Watson 8, plus any the application adds) on every response (default false)
 - `EmitCorsHeaders`: Send Watson's CORS headers only on responses to requests with an Origin header (default false)
 - `DefaultRequestHandler`: Called when no callback matches
 - `PostRequestHandler`: Called after response sent
