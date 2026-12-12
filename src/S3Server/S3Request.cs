@@ -82,17 +82,21 @@
         public string Region { get; set; } = null;
 
         /// <summary>
-        /// Hostname.
+        /// The hostname the client addressed: the Host header without its port (brackets removed from an IPv6 literal),
+        /// or the request URL's host when there is no Host header.  This is the value passed to
+        /// Service.FindMatchingBaseDomain and from which a virtual-hosted-style bucket name is taken; it is never the
+        /// address the server is bound to.
         /// </summary>
         public string Hostname { get; set; } = null;
 
         /// <summary>
-        /// Host header value.
+        /// Host header value, as sent (including any port).
         /// </summary>
         public string Host { get; set; } = null;
 
         /// <summary>
-        /// Base domain identified in the hostname.
+        /// Base domain identified in the hostname by Service.FindMatchingBaseDomain, or null.  Also set for a request to the
+        /// bare base domain (Hostname equal to the base domain), which is path-style.
         /// </summary>
         public string BaseDomain { get; set; } = null;
 
@@ -1546,23 +1550,25 @@
 
         private void ParseHostnameAndUrl()
         {
-            string fullUrl = _HttpRequest.Url.Full;
-
-            // When the server is bound to a wildcard hostname (*, +, 0.0.0.0),
-            // the URL will contain the wildcard which is not a valid URI hostname.
-            // Replace it with the Host header value from the actual HTTP request.
-            if (!String.IsNullOrEmpty(fullUrl) && !String.IsNullOrEmpty(Host))
+            // The webserver builds an HTTP/1.1 request's URL from the address it is bound to, not from the Host header, so
+            // the hostname the client addressed (and so any bucket in it) comes from the Host header.
+            string hostHeaderName = HostWithoutPort(Host);
+            if (!String.IsNullOrEmpty(hostHeaderName))
             {
-                Uri tempUri;
-                if (!Uri.TryCreate(fullUrl, UriKind.Absolute, out tempUri))
-                {
-                    string hostValue = Host.Contains(":") ? Host.Split(':')[0] : Host;
-                    fullUrl = ReplaceWildcardHostname(fullUrl, hostValue);
-                }
+                Hostname = hostHeaderName;
             }
+            else
+            {
+                string fullUrl = _HttpRequest.Url.Full;
+                Uri uri;
+                if (!Uri.TryCreate(fullUrl, UriKind.Absolute, out uri))
+                {
+                    // A wildcard bind address (*, +, 0.0.0.0) does not make a valid URI.
+                    uri = new Uri(ReplaceWildcardHostname(fullUrl, "localhost"));
+                }
 
-            Uri uri = new Uri(fullUrl);
-            Hostname = uri.Host;
+                Hostname = uri.Host.Trim('[', ']');
+            }
 
             _Logger?.Invoke(_Header + "parsing URL " + _HttpRequest.Url.Full);
 
@@ -1590,15 +1596,27 @@
                     }
                     else
                     {
-                        RequestStyle = S3RequestStyle.VirtualHostedStyle;
-
                         string tempBaseDomain = BaseDomain.TrimStart('.');
+                        string temp = null;
 
-                        string temp = ReplaceLastOccurrence(Hostname, tempBaseDomain, "").TrimEnd('.');
+                        if (Hostname.EndsWith("." + tempBaseDomain, StringComparison.OrdinalIgnoreCase))
+                            temp = Hostname.Substring(0, Hostname.Length - tempBaseDomain.Length - 1);
+                        else if (!Hostname.Equals(tempBaseDomain, StringComparison.OrdinalIgnoreCase))
+                            temp = ReplaceLastOccurrence(Hostname, tempBaseDomain, "").TrimEnd('.');
 
-                        Bucket = temp;
-
-                        _Logger?.Invoke(_Header + "bucket " + Bucket + " found in hostname " + Hostname);
+                        if (String.IsNullOrEmpty(temp))
+                        {
+                            // The bare base domain (s3.example.com itself) names no bucket: the request is path-style,
+                            // as Amazon S3 treats s3.amazonaws.com.
+                            RequestStyle = S3RequestStyle.PathStyle;
+                            _Logger?.Invoke(_Header + "hostname " + Hostname + " is the base domain, request is path-style");
+                        }
+                        else
+                        {
+                            RequestStyle = S3RequestStyle.VirtualHostedStyle;
+                            Bucket = temp;
+                            _Logger?.Invoke(_Header + "bucket " + Bucket + " found in hostname " + Hostname);
+                        }
                     }
                 }
             }
@@ -2028,6 +2046,32 @@
             RequestType = S3RequestType.Unsupported;
             UnsupportedSubresource = subresource;
             UnsupportedMethodAccepted = methodAccepted;
+        }
+
+        /// <summary>
+        /// The host name of a Host header value: the port removed, and the brackets of an IPv6 literal removed.
+        /// </summary>
+        internal static string HostWithoutPort(string host)
+        {
+            if (String.IsNullOrEmpty(host)) return null;
+            host = host.Trim();
+
+            if (host.StartsWith("[", StringComparison.Ordinal))
+            {
+                int close = host.IndexOf(']');
+                if (close < 0) return host.Trim('[');
+                return host.Substring(1, close - 1);
+            }
+
+            int colon = host.IndexOf(':');
+            if (colon >= 0)
+            {
+                // More than one colon without brackets is a bare IPv6 literal, which has no port.
+                if (host.IndexOf(':', colon + 1) >= 0) return host;
+                return host.Substring(0, colon);
+            }
+
+            return host;
         }
 
         private static bool IsIpAddress(string val)

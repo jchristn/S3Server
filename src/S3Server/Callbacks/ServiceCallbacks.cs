@@ -22,8 +22,13 @@
         public Func<S3Context, Task<string>> ServiceExists { get; set; } = null;
 
         /// <summary>
-        /// Find matching base domain.  
-        /// The input string will be the hostname from the HOST header.  
+        /// Find the base domain a request's hostname belongs to, for virtual-hosted-style requests.
+        /// The input is S3Request.Hostname: the Host header's hostname without its port (never the address the server is
+        /// bound to).  Return the matching base domain (for example "s3.example.com"), or null when the hostname is not
+        /// under any base domain, in which case the request is path-style.  When the hostname is under a base domain, the
+        /// labels before it are the bucket name, which may itself contain dots ("my.bucket.s3.example.com" is bucket
+        /// "my.bucket").  A hostname equal to a base domain (the bare base domain) names no bucket and is path-style.
+        /// Called on every request; must be thread-safe.  Default is null (every request is path-style).
         /// </summary>
         public Func<string, string> FindMatchingBaseDomain { get; set; } = null;
 

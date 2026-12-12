@@ -65,7 +65,8 @@
                     new RunnerSuiteSource("ChunkedRequestBody", "Chunked request bodies", ChunkedRequestBodyTests.RunAllAsync),
                     new RunnerSuiteSource("ListBucketsPaging", "ListBuckets paging", ListBucketsPagingTests.RunAllAsync),
                     new RunnerSuiteSource("PartNumberRead", "Part number reads", PartNumberReadTests.RunAllAsync),
-                    new RunnerSuiteSource("SubresourceRouting", "Subresource routing", SubresourceRoutingTests.RunAllAsync)));
+                    new RunnerSuiteSource("SubresourceRouting", "Subresource routing", SubresourceRoutingTests.RunAllAsync),
+                    new RunnerSuiteSource("VirtualHosting", "Virtual hosting", VirtualHostingTests.RunAllAsync)));
         }
 
         /// <summary>

@@ -12,6 +12,8 @@ Fixed
 - S3Server no longer sets the webserver's `ChunkedTransfer` flag on Content-Length streaming-signature uploads, which made the webserver treat their body as never complete
 - A request naming an Amazon S3 subresource S3Server does not route is no longer handled as the plain bucket or object operation. Before, `DELETE /bucket?cors` called `Bucket.Delete` (deleting the bucket), `GET /bucket?policy` called `Bucket.Read`, and `PUT /bucket/key?restore` called `Object.Write`. Such requests now get the new request type `Unsupported`, reach `DefaultRequestHandler` when one is set, and are otherwise answered with `501 NotImplemented`, or with Amazon S3's `405 MethodNotAllowed` (with `Method` and `ResourceType`) when Amazon S3 does not accept the method on the subresource (for example `DELETE /bucket?versioning`). Unknown querystring parameters are still ignored (`GET /bucket?foo` is a ListObjects), and a bucket subresource on an object GET or HEAD is still that object read, as on Amazon S3
 - A GET naming an object subresource (`acl`, `tagging`, `legal-hold`, `retention`, `uploadId`) with a `Range` header now routes to that subresource instead of `Object.ReadRange`
+- Virtual-hosted-style requests are recognized from the `Host` header. Before, the hostname passed to `Service.FindMatchingBaseDomain` came from the request URL, which the webserver builds from the address it is bound to, so a server bound to a specific address or name (not a wildcard) treated every request as path-style
+- A request to the bare base domain (the `Host` is the base domain itself, as `s3.amazonaws.com` is for Amazon S3) is path-style: `GET /` is ListBuckets and `PUT /bucket` is CreateBucket. Before, it was virtual-hosted-style with an empty or wrong bucket name. `S3Request.BaseDomain` is still set
 
 Added
 
@@ -29,6 +31,10 @@ Added
 - `partNumber` together with a `Range` header on GetObject or HeadObject is answered with Amazon S3's `400 InvalidRequest` ("Cannot specify both Range header and partNumber query parameter") before any callback runs
 - Bucket ownership controls: `Bucket.ReadOwnershipControls`, `Bucket.WriteOwnershipControls` and `Bucket.DeleteOwnershipControls` callbacks, request types `BucketReadOwnershipControls`, `BucketWriteOwnershipControls` and `BucketDeleteOwnershipControls` (bucket ACP permissions), models `OwnershipControls`, `OwnershipControlsRule` and `ObjectOwnershipEnum`, and `ErrorCode.OwnershipControlsNotFoundError` (`404`, with `BucketName` filled from the request)
 - `S3RequestType.Unsupported` and `S3Request.UnsupportedSubresource`; `Error.Method` and `Error.ResourceType` for `MethodNotAllowed`
+
+Changed
+
+- `S3Request.Hostname` is the `Host` header's hostname without its port (brackets removed from an IPv6 literal), falling back to the URL's host only when there is no `Host` header; it was the URL's host, usually the bind address
 
 ## Current Version
 
