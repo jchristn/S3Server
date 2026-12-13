@@ -68,8 +68,9 @@
         /// </summary>
         /// <param name="base64">Base64 policy.</param>
         /// <returns>Policy.</returns>
-        /// <exception cref="S3Exception">InvalidPolicyDocument, with Amazon S3's message, when the policy cannot be decoded
-        /// or a condition uses an operator other than eq, starts-with, or content-length-range.</exception>
+        /// <exception cref="S3Exception">InvalidPolicyDocument, with Amazon S3's message, when the policy cannot be decoded,
+        /// a condition uses an operator other than eq, starts-with, or content-length-range, or an object condition does not
+        /// have exactly one property.</exception>
         public static PostPolicy Parse(string base64)
         {
             string json;
@@ -130,7 +131,8 @@
         /// form field other than policy, x-amz-signature, signature, AWSAccessKeyId, file, and x-ignore-* is named by a
         /// condition.  Field names are compared without regard to case.
         /// </summary>
-        /// <param name="fields">Form fields (S3Request.PostFields).</param>
+        /// <param name="fields">Form fields with ${filename} substituted (S3Request.PostFieldsResolved): Amazon S3 checks the
+        /// conditions after substitution.</param>
         /// <param name="bucket">Bucket the form was posted to, for conditions on $bucket.</param>
         /// <param name="fileLength">Size of the file, for content-length-range; null skips that check (for example
         /// before the file has been read).</param>
@@ -287,7 +289,8 @@
 
             if (c.ValueKind == JsonValueKind.Object)
             {
-                // {"acl": "private", "bucket": "b"} is two exact-match conditions, one per property.
+                // A simple condition {"field": "value"} names exactly one field; Amazon S3 refuses an object with more or
+                // fewer properties when it decodes the policy.
                 foreach (JsonProperty p in c.EnumerateObject())
                 {
                     PostPolicyCondition eq = new PostPolicyCondition();
@@ -297,7 +300,7 @@
                     ret.Add(eq);
                 }
 
-                if (ret.Count < 1) throw Invalid("Invalid Policy: Invalid Simple-Condition: the condition object is empty.");
+                if (ret.Count != 1) throw Invalid("Invalid Policy: Invalid Simple-Condition: Simple-Conditions must have exactly one property specified.");
                 return ret;
             }
 
@@ -314,7 +317,7 @@
                 && !condition.Operator.Equals("starts-with", StringComparison.OrdinalIgnoreCase)
                 && !condition.Operator.Equals("content-length-range", StringComparison.OrdinalIgnoreCase))
             {
-                throw Invalid("Invalid Policy: Invalid Condition: unknown operation '" + condition.Operator + "'.");
+                throw Invalid("Invalid Policy: Invalid Simple-Condition: unknown operation '" + condition.Operator + "'.");
             }
 
             if (condition.Operator.Equals("content-length-range", StringComparison.OrdinalIgnoreCase))

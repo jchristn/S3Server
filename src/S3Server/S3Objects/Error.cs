@@ -138,7 +138,7 @@
                     case ErrorCode.GlacierExpeditedRetrievalNotAvailable:
                         return "Expedited retrievals are currently not available. Try again later.";
                     case ErrorCode.InvalidPart:
-                        return "One or more of the specified parts could not be found. The part might not have been uploaded, or the specified entity tag might not have matched the part's entity tag.";
+                        return "One or more of the specified parts could not be found.  The part may not have been uploaded, or the specified entity tag may not match the part's entity tag.";
                     case ErrorCode.InvalidPartOrder:
                         return "The list of parts was not in ascending order. Parts list must be specified in order by part number.";
                     case ErrorCode.InvalidPayer:

@@ -1916,7 +1916,6 @@
             {
                 string[] scope = (credential ?? "").Split('/');
                 if (!String.Equals(algorithm, "AWS4-HMAC-SHA256", StringComparison.Ordinal)
-                    || scope.Length != 5
                     || String.IsNullOrEmpty(v4Signature))
                 {
                     _Settings.Logger?.Invoke(_Header + "POST upload has incomplete or unsupported SigV4 fields");
@@ -1924,10 +1923,22 @@
                     throw new S3Exception(new Error(ErrorCode.AccessDenied));
                 }
 
-                // The credential scope and x-amz-date are checked as for presigned URLs.
+                if (scope.Length != 5 || String.IsNullOrEmpty(scope[0]))
+                {
+                    _Settings.Logger?.Invoke(_Header + "POST upload has a malformed x-amz-credential");
+                    MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeUnsupported);
+                    Error malformed = new Error(ErrorCode.InvalidArgument);
+                    malformed.Message = "the Credential is mal-formed; expecting \"<YOUR-AKID>/YYYYMMDD/REGION/SERVICE/aws4_request\".";
+                    malformed.ArgumentName = "x-amz-credential";
+                    malformed.ArgumentValue = credential ?? "";
+                    throw new S3Exception(malformed);
+                }
+
+                // The credential scope is checked as Amazon S3 checks a form's (400 InvalidArgument); x-amz-date need not
+                // fall on the scope date.
                 try
                 {
-                    ValidateCredentialScope(scope[1], scope[2], scope[3], scope[4], fields["x-amz-date"], "x-amz-date");
+                    ValidateCredentialScope(scope[1], scope[2], scope[3], scope[4], fields["x-amz-date"], true, credential);
                 }
                 catch (S3Exception)
                 {
@@ -2178,15 +2189,16 @@
 
             // The credential scope is <date>/<region>/<service>/aws4_request, as on Amazon S3.
             DateTime signedUtc = ValidateCredentialScope(
-                scope[scope.Length - 4], scope[scope.Length - 3], scope[scope.Length - 2], scope[scope.Length - 1], amzDate, "X-Amz-Date");
+                scope[scope.Length - 4], scope[scope.Length - 3], scope[scope.Length - 2], scope[scope.Length - 1], amzDate, false, credential);
 
-            if (!Int32.TryParse(expires, NumberStyles.None, CultureInfo.InvariantCulture, out int seconds) || seconds < 1)
-                throw PresignedParameterError("X-Amz-Expires must be a positive number of seconds.");
+            // X-Amz-Expires=0 is a URL that has already expired, which Amazon S3 answers 403 AccessDenied (below).
+            if (!Int32.TryParse(expires, NumberStyles.None, CultureInfo.InvariantCulture, out int seconds) || seconds < 0)
+                throw PresignedParameterError("X-Amz-Expires must be non-negative.");
 
             if (seconds > MaxPresignedExpirySeconds)
                 throw PresignedParameterError("X-Amz-Expires must be less than a week (in seconds) that is; the given X-Amz-Expires must be less than " + MaxPresignedExpirySeconds.ToString(CultureInfo.InvariantCulture) + " seconds.");
 
-            if ((signedUtc - nowUtc).TotalSeconds > PresignedClockSkewSeconds)
+            if (seconds > 0 && (signedUtc - nowUtc).TotalSeconds > PresignedClockSkewSeconds)
             {
                 MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeExpired);
                 Error notYetValid = new Error(ErrorCode.AccessDenied);
@@ -2194,7 +2206,7 @@
                 throw new S3Exception(notYetValid);
             }
 
-            if (nowUtc > signedUtc.AddSeconds(seconds))
+            if (seconds == 0 || nowUtc > signedUtc.AddSeconds(seconds))
             {
                 MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeExpired);
                 Error expired = new Error(ErrorCode.AccessDenied);
@@ -2210,35 +2222,57 @@
 
         /// <summary>
         /// Check a Signature Version 4 credential scope (date/region/service/terminal) and the request date as Amazon S3
-        /// checks presigned URLs: a yyyyMMdd date, a region of letters, digits, and hyphens, the s3 service, the
-        /// aws4_request terminal, a well-formed date parameter whose day is the scope date.  Used for presigned URLs and
-        /// POST uploads.  Returns the request date.
+        /// does: a yyyyMMdd date, a region of letters, digits, and hyphens, the s3 service, the aws4_request terminal, and a
+        /// well-formed date.  A presigned URL's X-Amz-Date must fall on the scope date and a violation is 400
+        /// AuthorizationQueryParametersError; a POST form's x-amz-date need not (Amazon S3 accepts another day) and a
+        /// violation is 400 InvalidArgument naming the field.  Returns the request date.
         /// </summary>
-        /// <exception cref="S3Exception">400 AuthorizationQueryParametersError, with Amazon S3's message.</exception>
-        internal static DateTime ValidateCredentialScope(string scopeDate, string region, string service, string terminal, string amzDate, string dateName)
+        /// <exception cref="S3Exception">400 AuthorizationQueryParametersError or InvalidArgument, with Amazon S3's message.</exception>
+        internal static DateTime ValidateCredentialScope(string scopeDate, string region, string service, string terminal, string amzDate, bool post, string credential)
         {
+            string dateName = post ? "x-amz-date" : "X-Amz-Date";
+            Func<string, S3Exception> fail = (message) =>
+            {
+                if (!post) return PresignedParameterError(message);
+                Error error = new Error(ErrorCode.InvalidArgument);
+                error.Message = message;
+                error.ArgumentName = "x-amz-credential";
+                error.ArgumentValue = credential;
+                return new S3Exception(error);
+            };
+
             if (!DateTime.TryParseExact(scopeDate, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
-                throw PresignedParameterError("Error parsing the X-Amz-Credential parameter; incorrect date format \"" + scopeDate + "\". This date in the credential must be in the format \"yyyyMMdd\".");
+                throw fail("Error parsing the X-Amz-Credential parameter; incorrect date format \"" + scopeDate + "\". This date in the credential must be in the format \"yyyyMMdd\".");
 
             if (!IsValidRegionName(region))
-                throw PresignedParameterError("Error parsing the X-Amz-Credential parameter; the region \"" + region + "\" is not a valid region name.");
+                throw fail("Error parsing the X-Amz-Credential parameter; the region \"" + region + "\" is not a valid region name.");
 
             if (!String.Equals(service, "s3", StringComparison.Ordinal))
-                throw PresignedParameterError("Error parsing the X-Amz-Credential parameter; incorrect service \"" + service + "\". This endpoint belongs to \"s3\".");
+                throw fail("Error parsing the X-Amz-Credential parameter; incorrect service \"" + service + "\". This endpoint belongs to \"s3\".");
 
             if (!String.Equals(terminal, "aws4_request", StringComparison.Ordinal))
-                throw PresignedParameterError("Error parsing the X-Amz-Credential parameter; incorrect terminal \"" + terminal + "\". This endpoint uses \"aws4_request\".");
+                throw fail("Error parsing the X-Amz-Credential parameter; incorrect terminal \"" + terminal + "\". This endpoint uses \"aws4_request\".");
+
+            Func<string, S3Exception> dateFail = (message) =>
+            {
+                if (!post) return PresignedParameterError(message);
+                Error error = new Error(ErrorCode.InvalidArgument);
+                error.Message = message;
+                error.ArgumentName = "x-amz-date";
+                error.ArgumentValue = amzDate ?? "";
+                return new S3Exception(error);
+            };
 
             if (String.IsNullOrEmpty(amzDate))
-                throw PresignedParameterError(dateName + " is required when signing with Signature Version 4.");
+                throw dateFail(dateName + " is required when signing with Signature Version 4.");
 
             if (!DateTime.TryParseExact(amzDate, Constants.AmazonTimestampFormatCompact, CultureInfo.InvariantCulture,
                 DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out DateTime signedUtc))
             {
-                throw PresignedParameterError(dateName + " must be in the ISO8601 Long Format \"yyyyMMdd'T'HHmmss'Z'\".");
+                throw dateFail(dateName + " must be in the ISO8601 Long Format \"yyyyMMdd'T'HHmmss'Z'\".");
             }
 
-            if (!String.Equals(scopeDate, amzDate.Substring(0, 8), StringComparison.Ordinal))
+            if (!post && !String.Equals(scopeDate, amzDate.Substring(0, 8), StringComparison.Ordinal))
                 throw PresignedParameterError("Invalid credential date \"" + scopeDate + "\". This date is not the same as " + dateName + ": \"" + amzDate.Substring(0, 8) + "\".");
 
             return signedUtc;

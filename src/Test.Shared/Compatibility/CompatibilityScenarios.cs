@@ -749,6 +749,19 @@ namespace Test.Shared.Compatibility
                 AssertHelper.AreEqual("abc", r.Text, "stored body");
             }, token).ConfigureAwait(false);
 
+            await runner.RunTestAsync("aws-chunked PUT without the trailer x-amz-trailer names is 400 MalformedTrailerError and stores nothing", async (ct) =>
+            {
+                string key = t.Key("te-notrailer.txt");
+                byte[] body = System.Text.Encoding.ASCII.GetBytes("3\r\nabc\r\n0\r\n\r\n");
+                CompatResponse r = await t.SendChunkedAsync(HttpMethod.Put, key,
+                    Headers("Content-Encoding", "aws-chunked", "x-amz-decoded-content-length", "3", "x-amz-trailer", "x-amz-checksum-crc32"),
+                    body, "STREAMING-UNSIGNED-PAYLOAD-TRAILER", ct).ConfigureAwait(false);
+                ExpectError(r, 400, "MalformedTrailerError");
+
+                r = await Get(t, key, ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(404, r.StatusCode, "nothing stored");
+            }, token).ConfigureAwait(false);
+
             // Amazon S3 refuses plain Transfer-Encoding: chunked on PutObject with 501 NotImplemented naming the header
             // (S3Server's ReferenceS3Server sets S3ServerSettings.RejectChunkedTransferEncoding to answer the same way).
             await runner.RunTestAsync("PUT with plain Transfer-Encoding chunked (not aws-chunked) is 501 NotImplemented naming Transfer-Encoding", async (ct) =>
@@ -789,6 +802,20 @@ namespace Test.Shared.Compatibility
             {
                 CompatResponse r = await t.GetPresignedAsync(t.Key("ten.txt"), service: "s4", token: ct).ConfigureAwait(false);
                 ExpectError(r, 400, "AuthorizationQueryParametersError");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("A presigned GET with X-Amz-Expires=0 is 403 AccessDenied, Request has expired", async (ct) =>
+            {
+                CompatResponse r = await t.GetPresignedAsync(t.Key("ten.txt"), token: ct, expiresSeconds: 0).ConfigureAwait(false);
+                ExpectError(r, 403, "AccessDenied");
+                AssertHelper.AreEqual("Request has expired", r.Element("Message"), "message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("A presigned GET whose credential names ec2 has Amazon S3's incorrect-service message", async (ct) =>
+            {
+                CompatResponse r = await t.GetPresignedAsync(t.Key("ten.txt"), service: "ec2", token: ct).ConfigureAwait(false);
+                ExpectError(r, 400, "AuthorizationQueryParametersError");
+                AssertHelper.IsTrue((r.Element("Message") ?? "").StartsWith("Error parsing the X-Amz-Credential parameter; incorrect service \"ec2\". This endpoint belongs to \"s3\".", StringComparison.Ordinal), "message " + r.Element("Message"));
             }, token).ConfigureAwait(false);
 
             await runner.RunTestAsync("A presigned GET whose credential does not end in aws4_request is 400 AuthorizationQueryParametersError", async (ct) =>
@@ -861,6 +888,15 @@ namespace Test.Shared.Compatibility
                 AssertHelper.StatusCodeEquals(303, r.StatusCode, "status (" + r + ")");
                 string expected = "https://example.com/done?x=1&bucket=" + t.Bucket + "&key=" + FormEncode(key) + "&etag=%22";
                 AssertHelper.IsTrue((r.Header("Location") ?? "").StartsWith(expected, StringComparison.Ordinal), "Location " + r.Header("Location"));
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("POST upload without a Content-Type field is stored as binary/octet-stream", async (ct) =>
+            {
+                string key = t.Key("post/no-type.bin");
+                CompatResponse r = await t.PostFormAsync(CompatTarget.Query("key", key), "f.txt", new byte[] { 65 }, true, ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(204, r.StatusCode, "status (" + r + ")");
+                r = await Send(t, HttpMethod.Head, key, ct).ConfigureAwait(false);
+                AssertHelper.AreEqual("binary/octet-stream", r.Header("Content-Type"), "Content-Type");
             }, token).ConfigureAwait(false);
 
             // AWS documents ${filename} as the base name of the chosen file, recognized in every form field; browsers send

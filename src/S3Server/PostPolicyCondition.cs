@@ -11,8 +11,8 @@
         #region Public-Members
 
         /// <summary>
-        /// Operator: "eq" (also used for each property of the object form {"field": "value"}), "starts-with", or
-        /// "content-length-range".  PostPolicy.Parse refuses any other operator.  Never null.
+        /// Operator: "eq" (also used for the object form {"field": "value"}), "starts-with", or "content-length-range".
+        /// PostPolicy.Parse refuses any other operator.  Never null.
         /// </summary>
         public string Operator { get; set; } = "eq";
 

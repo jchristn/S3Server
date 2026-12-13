@@ -377,33 +377,48 @@ namespace Test.Shared.Tests
                 }
             }, token).ConfigureAwait(false);
 
+            // Amazon S3 answers a form's credential problems with 400 InvalidArgument (us-west-1, 2026-12-12).
             foreach (string[] c in new[]
             {
-                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s4/aws4_request", "20261212T000000Z", "incorrect service \"s4\"" },
-                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s3/aws4_reqest", "20261212T000000Z", "incorrect terminal \"aws4_reqest\"" },
-                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us_west!1/s3/aws4_request", "20261212T000000Z", "the region \"us_west!1\" is not a valid region name" },
-                new[] { "AKIAIOSFODNN7EXAMPLE/2026-12-12/us-west-1/s3/aws4_request", "20261212T000000Z", "incorrect date format" },
-                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s3/aws4_request", "20261213T000000Z", "Invalid credential date \"20261212\". This date is not the same as x-amz-date: \"20261213\"." },
-                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s3/aws4_request", "2026-12-12", "x-amz-date must be in the ISO8601 Long Format" },
-                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s3/aws4_request", null, "x-amz-date is required" }
+                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s3", "20261212T000000Z", "the Credential is mal-formed;", "x-amz-credential" },
+                new[] { "AKIAIOSFODNN7EXAMPLE", "20261212T000000Z", "the Credential is mal-formed;", "x-amz-credential" },
+                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/ec2/aws4_request", "20261212T000000Z", "incorrect service \"ec2\". This endpoint belongs to \"s3\".", "x-amz-credential" },
+                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s3/aws4_reqest", "20261212T000000Z", "incorrect terminal \"aws4_reqest\"", "x-amz-credential" },
+                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us_west!1/s3/aws4_request", "20261212T000000Z", "the region \"us_west!1\" is not a valid region name", "x-amz-credential" },
+                new[] { "AKIAIOSFODNN7EXAMPLE/2026-12-12/us-west-1/s3/aws4_request", "20261212T000000Z", "incorrect date format", "x-amz-credential" },
+                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s3/aws4_request", "2026-12-12", "x-amz-date must be in the ISO8601 Long Format", "x-amz-date" },
+                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s3/aws4_request", null, "x-amz-date is required", "x-amz-date" }
             })
             {
                 string credential = c[0];
                 string date = c[1];
                 string message = c[2];
-                await runner.RunTestAsync("POST SigV4 form with " + (date == null ? "no x-amz-date" : credential + " and x-amz-date " + date) + " is 400 AuthorizationQueryParametersError", async (ct) =>
+                string argument = c[3];
+                await runner.RunTestAsync("POST SigV4 form with " + (date == null ? "no x-amz-date" : credential + " and x-amz-date " + date) + " is 400 InvalidArgument naming " + argument, async (ct) =>
                 {
                     using (PostServer s = new PostServer(enableSignatures: true))
                     {
                         string policy = Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": []}");
                         PostResult r = await s.PostAsync(V4Form(policy, null, credential, date ?? ""), ct).ConfigureAwait(false);
                         AssertHelper.AreEqual(400, r.Status, "status: " + r.Body);
-                        AssertHelper.StringContains(r.Body, "<Code>AuthorizationQueryParametersError</Code>", "code");
+                        AssertHelper.StringContains(r.Body, "<Code>InvalidArgument</Code>", "code");
                         AssertHelper.StringContains(System.Net.WebUtility.HtmlDecode(r.Body), message, "message");
+                        AssertHelper.StringContains(r.Body, "<ArgumentName>" + argument + "</ArgumentName>", "argument name");
                         AssertHelper.IsFalse(s.Called, "callback not invoked");
                     }
                 }, token).ConfigureAwait(false);
             }
+
+            await runner.RunTestAsync("POST SigV4 form whose x-amz-date is a day after the credential date is accepted, as on Amazon S3", async (ct) =>
+            {
+                using (PostServer s = new PostServer(enableSignatures: true))
+                {
+                    string policy = Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": []}");
+                    PostResult r = await s.PostAsync(V4Form(policy, null, null, "20261213T000000Z"), ct).ConfigureAwait(false);
+                    AssertHelper.AreEqual(204, r.Status, "status: " + r.Body);
+                    AssertHelper.IsTrue(s.Called, "callback invoked");
+                }
+            }, token).ConfigureAwait(false);
 
             await runner.RunTestAsync("POST form from boto3 generate_presigned_post (SigV2) is verified with EnableSignatureV2", async (ct) =>
             {
@@ -487,8 +502,9 @@ namespace Test.Shared.Tests
                 new[] { "%%%not base64", "Invalid Policy: invalid Base64 encoding." },
                 new[] { Policy("not json"), "Invalid Policy: Invalid JSON." },
                 new[] { Policy("{\"conditions\": []}"), "Invalid Policy: Policy missing expiration." },
-                new[] { Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [[\"not-eq\", \"$key\", \"k\"]]}"), "Invalid Policy: Invalid Condition: unknown operation 'not-eq'." },
-                new[] { Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [{}]}"), "Invalid Policy: Invalid Simple-Condition: the condition object is empty." }
+                new[] { Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [[\"sounds-like\", \"$key\", \"k\"]]}"), "Invalid Policy: Invalid Simple-Condition: unknown operation 'sounds-like'." },
+                new[] { Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [{\"acl\": \"private\", \"bucket\": \"test-bucket\"}]}"), "Invalid Policy: Invalid Simple-Condition: Simple-Conditions must have exactly one property specified." },
+                new[] { Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [{}]}"), "Invalid Policy: Invalid Simple-Condition: Simple-Conditions must have exactly one property specified." }
             })
             {
                 string policy = c[0];
@@ -546,17 +562,35 @@ namespace Test.Shared.Tests
                 await Task.CompletedTask.ConfigureAwait(false);
             }, token).ConfigureAwait(false);
 
-            await runner.RunTestAsync("PostPolicy: each property of an object condition is its own eq condition", async (ct) =>
+            await runner.RunTestAsync("PostPolicy.Parse refuses an object condition with two properties (InvalidPolicyDocument)", async (ct) =>
             {
-                PostPolicy policy = PostPolicy.Parse(Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [{\"acl\": \"private\", \"$bucket\": \"b\", \"key\": \"k\"}]}"));
-                AssertHelper.AreEqual(3, policy.Conditions.Count, "conditions");
-                AssertHelper.AreEqual("eq|acl|private,eq|bucket|b,eq|key|k",
-                    String.Join(",", policy.Conditions.Select(x => x.Operator + "|" + x.Field + "|" + x.Value)), "conditions");
-                AssertHelper.IsNull(policy.Evaluate(Fields("acl", "private", "key", "k"), "b"), "all satisfied");
-                Error e = policy.Evaluate(Fields("acl", "private", "key", "k"), "other");
-                AssertHelper.AreEqual("Invalid according to Policy: Policy Condition failed: [\"eq\", \"$bucket\", \"b\"]", e?.Message, "the second property is checked");
-                AssertHelper.IsNotNull(policy.Evaluate(Fields("acl", "private", "key", "x"), "b"), "the third property is checked");
+                bool threw = false;
+                try { PostPolicy.Parse(Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [{\"acl\": \"private\", \"$bucket\": \"b\"}]}")); }
+                catch (S3Exception e)
+                {
+                    threw = e.Error.Code == ErrorCode.InvalidPolicyDocument
+                        && e.Error.Message == "Invalid Policy: Invalid Simple-Condition: Simple-Conditions must have exactly one property specified.";
+                }
+
+                AssertHelper.IsTrue(threw, "InvalidPolicyDocument with Amazon S3's message");
                 await Task.CompletedTask.ConfigureAwait(false);
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("POST policy conditions are checked after ${filename} substitution (Evaluate with PostFieldsResolved)", async (ct) =>
+            {
+                using (PostServer s = new PostServer())
+                {
+                    string policy = Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [{\"key\": \"in/a.txt\"}, [\"eq\", \"$x-amz-meta-name\", \"a.txt\"], {\"bucket\": \"test-bucket\"}]}");
+                    Form form = new Form()
+                        .Field("key", "in/${filename}")
+                        .Field("x-amz-meta-name", "${filename}")
+                        .Field("policy", policy)
+                        .File("file", "C:\\fakepath\\a.txt", "text/plain", new byte[] { 1 });
+                    PostResult r = await s.PostAsync(form, ct).ConfigureAwait(false);
+                    AssertHelper.AreEqual(204, r.Status, "status");
+                    AssertHelper.IsNull(s.Policy.Evaluate(s.Resolved, "test-bucket", null, new DateTime(2026, 12, 13, 0, 0, 0, DateTimeKind.Utc)), "satisfied after substitution");
+                    AssertHelper.IsNotNull(s.Policy.Evaluate(s.Fields, "test-bucket", null, new DateTime(2026, 12, 13, 0, 0, 0, DateTimeKind.Utc)), "the fields as sent do not match");
+                }
             }, token).ConfigureAwait(false);
 
             await runner.RunTestAsync("PostPolicy.Parse refuses an unknown condition operator with InvalidPolicyDocument", async (ct) =>

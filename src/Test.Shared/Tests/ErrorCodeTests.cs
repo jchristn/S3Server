@@ -51,6 +51,25 @@ namespace Test.Shared.Tests
                 }, token).ConfigureAwait(false);
             }
 
+            await runner.RunTestAsync("InvalidPart's default message is Amazon S3's, with two spaces after the first sentence", async (ct) =>
+            {
+                AssertHelper.AreEqual(
+                    "One or more of the specified parts could not be found.  The part may not have been uploaded, or the specified entity tag may not match the part's entity tag.",
+                    new Error(ErrorCode.InvalidPart).Message, "message");
+                await Task.CompletedTask.ConfigureAwait(false);
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("A callback can send MalformedTrailerError", async (ct) =>
+            {
+                using (S3TestServer s = new S3TestServer())
+                {
+                    s.Server.Object.Write = (ctx) => throw new S3Exception(new Error(ErrorCode.MalformedTrailerError));
+                    BucketLifecycleTests.Result r = await BucketLifecycleTests.SendAsync(s, "PUT", "/test-bucket/key.txt", "data", ct).ConfigureAwait(false);
+                    AssertHelper.AreEqual(400, r.Status, "status");
+                    AssertHelper.StringContains(r.Body, "<Code>MalformedTrailerError</Code>", "code");
+                }
+            }, token).ConfigureAwait(false);
+
             await runner.RunTestAsync("New ErrorCode members are appended: existing values keep their numbers", async (ct) =>
             {
                 int last = (int)ErrorCode.AuthorizationQueryParametersError;

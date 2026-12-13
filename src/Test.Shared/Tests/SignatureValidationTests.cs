@@ -751,6 +751,20 @@ namespace Test.Shared.Tests
                 AssertHelper.StringContains(body, "Request is not valid yet", "not yet valid message");
             }, token).ConfigureAwait(false);
 
+            await runner.RunTestAsync("V4 presigned GET with X-Amz-Expires=0 is 403 AccessDenied, Request has expired", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-zero.txt", null, DateTime.UtcNow, 0);
+                string body = await AssertPresignedError(server, url, HttpStatusCode.Forbidden, "AccessDenied", ct).ConfigureAwait(false);
+                AssertHelper.StringContains(body, "<Message>Request has expired</Message><X-Amz-Expires>0</X-Amz-Expires>", "message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET with credential service ec2 has Amazon S3's message", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-ec2.txt", null, DateTime.UtcNow, 300, service: "ec2");
+                string body = await AssertPresignedError(server, url, HttpStatusCode.BadRequest, "AuthorizationQueryParametersError", ct).ConfigureAwait(false);
+                AssertHelper.StringContains(body, "<Message>Error parsing the X-Amz-Credential parameter; incorrect service \"ec2\". This endpoint belongs to \"s3\".", "message");
+            }, token).ConfigureAwait(false);
+
             await runner.RunTestAsync("V4 presigned GET with X-Amz-Expires over seven days returns AuthorizationQueryParametersError", async (ct) =>
             {
                 string url = CreateV4PresignedUrl(server, "GET", "presigned-week.txt", null, DateTime.UtcNow, 604801);

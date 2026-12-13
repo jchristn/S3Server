@@ -217,16 +217,16 @@
         /// <summary>
         /// The form fields of a browser-based POST upload (ObjectPost) that precede the file part, in the order sent.
         /// Names are matched without regard to case, as Amazon S3 does (PostFields["KEY"] finds a "key" field).  Values are
-        /// as sent, before ${filename} substitution, which is what the policy's conditions are checked against (see
-        /// PostFieldsResolved for the values to store).  Fields after the file part are ignored, as Amazon S3 does.  Empty
-        /// for other requests.  Never null.
+        /// as sent, before ${filename} substitution (see PostFieldsResolved for the values to check the policy against and
+        /// to store).  Fields after the file part are ignored, as Amazon S3 does.  Empty for other requests.  Never null.
         /// The object's Content-Type, Cache-Control, x-amz-meta-* and similar settings arrive here, not in the headers.
         /// </summary>
         public NameValueCollection PostFields { get; private set; } = new NameValueCollection(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// PostFields with ${filename} in every value replaced by PostFileBaseName, as Amazon S3 applies the fields
-        /// (for example Content-Disposition, success_action_redirect, and x-amz-meta-*).  Key is the resolved key field.
+        /// (for example Content-Disposition, success_action_redirect, and x-amz-meta-*) and checks the policy's conditions
+        /// against them: pass these to PostPolicy.Evaluate.  Key is the resolved key field.
         /// Empty for other requests.  Never null.
         /// </summary>
         public NameValueCollection PostFieldsResolved { get; private set; } = new NameValueCollection(StringComparer.OrdinalIgnoreCase);
@@ -1064,7 +1064,9 @@
         /// <param name="token">Cancellation token.</param>
         /// <returns>Chunk.</returns>
         /// <exception cref="IOException">The body ended or its framing broke before the final chunk.</exception>
-        /// <exception cref="S3Exception">The body exceeded a size limit S3Server enforces (EntityTooLarge).</exception>
+        /// <exception cref="S3Exception">The body exceeded a size limit S3Server enforces (EntityTooLarge), or the trailers
+        /// after the final aws-chunked frame are not the ones x-amz-trailer names (MalformedTrailerError, as Amazon S3
+        /// answers; store nothing).</exception>
         /// <exception cref="OperationCanceledException">The token was canceled.</exception>
         public async Task<Chunk> ReadChunk(CancellationToken token)
         {
@@ -1084,6 +1086,7 @@
                         while (await _ChunkedBody.ReadAsync(drain, 0, drain.Length, token).ConfigureAwait(false) > 0) { }
                     }
 
+                    if (awsChunk.IsFinal) CheckTrailers();
                     return awsChunk;
                 }
                 catch (IOException)
@@ -1408,8 +1411,43 @@
                     throw incomplete;
                 }
 
+                CheckTrailers();
                 return decoded.ToArray();
             }
+        }
+
+        /// <summary>
+        /// After the final aws-chunked frame of a request that names its trailers in x-amz-trailer: the trailers must be
+        /// exactly those (besides x-amz-trailer-signature).  A missing or different trailer is 400 MalformedTrailerError,
+        /// as on Amazon S3.  Without x-amz-trailer, trailers are not checked.
+        /// </summary>
+        private void CheckTrailers()
+        {
+            string declared = RetrieveHeaderValue("x-amz-trailer");
+            if (String.IsNullOrWhiteSpace(declared)) return;
+
+            HashSet<string> named = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string name in declared.Split(','))
+            {
+                if (!String.IsNullOrWhiteSpace(name)) named.Add(name.Trim());
+            }
+
+            bool ok = true;
+            foreach (string name in named)
+            {
+                if (String.IsNullOrEmpty(Trailers[name])) ok = false;
+            }
+
+            foreach (string name in Trailers.AllKeys)
+            {
+                if (name == null || name.Equals("x-amz-trailer-signature", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!named.Contains(name)) ok = false;
+            }
+
+            if (ok) return;
+            S3Exception malformed = new S3Exception(new Error(ErrorCode.MalformedTrailerError));
+            SetBodyError(malformed);
+            throw malformed;
         }
 
         /// <summary>

@@ -1026,7 +1026,8 @@ HTML forms and presigned POSTs (boto3 `generate_presigned_post`, the JavaScript 
 server.Object.Post = async (ctx) =>
 {
     // The signature is verified; the policy's conditions are the application's to enforce.
-    Error denied = ctx.Request.PostPolicy?.Evaluate(ctx.Request.PostFields, ctx.Request.Bucket);
+    // Conditions are checked after ${filename} substitution, as Amazon S3 does.
+    Error denied = ctx.Request.PostPolicy?.Evaluate(ctx.Request.PostFieldsResolved, ctx.Request.Bucket);
     if (denied != null) throw new S3Exception(denied);
 
     using (FileStream fs = File.Create(PathFor(ctx.Request.Bucket, ctx.Request.Key)))
@@ -1038,7 +1039,7 @@ server.Object.Post = async (ctx) =>
 
 The response follows Amazon S3: `success_action_redirect` gives `303` to that URL with `bucket`, `key`, and `etag` added; `success_action_status` `200` or `201` (with a `PostResponse` body) is honored; anything else is `204`.
 
-`${filename}` is replaced, in every field, by the base name of the chosen file (`PostFileBaseName`: the part after the last `/` or `\`, so a browser's `C:\fakepath\a.txt` gives `a.txt`). `PostFields` keeps the values as sent, which the policy's conditions are checked against; `PostFieldsResolved` has the substituted values to store (`Content-Disposition`, `x-amz-meta-*`, `success_action_redirect`). The policy's `content-length-range` is enforced while `PostFile` is read: past the maximum the read fails with `400 EntityTooLarge` (`MaxSizeAllowed`), and a file that ends below the minimum with `400 EntityTooSmall` (`ProposedSize`, `MinSizeAllowed`). A condition with an operator other than `eq`, `starts-with`, or `content-length-range` is refused with `400 InvalidPolicyDocument` when the policy is decoded.
+`${filename}` is replaced, in every field, by the base name of the chosen file (`PostFileBaseName`: the part after the last `/` or `\`, so a browser's `C:\fakepath\a.txt` gives `a.txt`). `PostFields` keeps the values as sent; `PostFieldsResolved` has the substituted values, which Amazon S3 checks the policy's conditions against and stores (`Content-Disposition`, `x-amz-meta-*`, `success_action_redirect`). A form without a `Content-Type` field is stored by Amazon S3 as `binary/octet-stream`. The policy's `content-length-range` is enforced while `PostFile` is read: past the maximum the read fails with `400 EntityTooLarge` (`MaxSizeAllowed`), and a file that ends below the minimum with `400 EntityTooSmall` (`ProposedSize`, `MinSizeAllowed`). A condition with an operator other than `eq`, `starts-with`, or `content-length-range`, or an object condition without exactly one property, is refused with `400 InvalidPolicyDocument` when the policy is decoded. A SigV4 form's credential problems are `400 InvalidArgument`, as on Amazon S3.
 
 ## Known Limitations
 
@@ -1149,6 +1150,10 @@ Have a feature request or found an issue? Please [file an issue on GitHub](https
 ## Version History
 
 Refer to [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
+
+## New in v8.3.3
+
+- `MalformedTrailerError` for aws-chunked bodies missing the trailer `x-amz-trailer` names; Amazon S3's `InvalidPart` message; `X-Amz-Expires=0` is `403` expired; POST credential errors are `400 InvalidArgument`, a POST `x-amz-date` may differ from the scope date, two-property object conditions are refused, and conditions are checked after `${filename}` substitution. See [CHANGELOG.md](CHANGELOG.md)
 
 ## New in v8.3.2
 

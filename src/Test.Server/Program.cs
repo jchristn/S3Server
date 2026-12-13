@@ -719,7 +719,7 @@
 
             if (ctx.Request.PostPolicy != null)
             {
-                Error denied = ctx.Request.PostPolicy.Evaluate(ctx.Request.PostFields, ctx.Request.Bucket);
+                Error denied = ctx.Request.PostPolicy.Evaluate(ctx.Request.PostFieldsResolved, ctx.Request.Bucket);
                 if (denied != null) throw new S3Exception(denied);
             }
 

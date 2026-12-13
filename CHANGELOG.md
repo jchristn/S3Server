@@ -2,6 +2,28 @@
 
 ## Current Version
 
+v8.3.3 (2026-12-12)
+
+Answers checked against Amazon S3 (us-west-1) on 2026-12-12. Two 8.3.1 behaviors are reversed to match Amazon S3; see "Changed".
+
+Fixed
+
+- An aws-chunked body whose request names trailers in `x-amz-trailer` but that lacks one of them, or carries a different or extra trailer, is answered `400 MalformedTrailerError` (with Amazon S3's message) and the write fails, so nothing is stored. `ReadChunk` throws it after the final frame, and `DataAsBytes`/`DataAsString` throw it when decoding. A request without `x-amz-trailer` is not checked
+- The default `InvalidPart` message is Amazon S3's: "One or more of the specified parts could not be found.  The part may not have been uploaded, or the specified entity tag may not match the part's entity tag." (two spaces after "found.")
+- A Signature Version 4 presigned URL with `X-Amz-Expires=0` is `403 AccessDenied` "Request has expired", not `400`
+- A POST form's malformed `x-amz-credential` is `400 InvalidArgument` ("the Credential is mal-formed; expecting \"<YOUR-AKID>/YYYYMMDD/REGION/SERVICE/aws4_request\".", `ArgumentName` `x-amz-credential`), and a credential naming another service, terminator, or an invalid region or date is `400 InvalidArgument` naming `x-amz-credential`, as Amazon S3 answers forms (presigned URLs keep `400 AuthorizationQueryParametersError`). A missing or malformed `x-amz-date` is `400 InvalidArgument` naming `x-amz-date`
+- An unknown policy operator is refused with Amazon S3's message: "Invalid Policy: Invalid Simple-Condition: unknown operation 'sounds-like'."
+
+Changed
+
+- A POST form's `x-amz-date` no longer has to fall on the credential scope date: Amazon S3 accepts another day (8.3.1 refused it)
+- An object policy condition with more or fewer than one property is refused when the policy is decoded, `400 InvalidPolicyDocument` "Invalid Policy: Invalid Simple-Condition: Simple-Conditions must have exactly one property specified.", as Amazon S3 answers (8.3.1 split it into one condition per property)
+- Policy conditions are checked after `${filename}` substitution, as Amazon S3 does: pass `S3Request.PostFieldsResolved` to `PostPolicy.Evaluate` (8.3.1 documented `PostFields`)
+
+Tests
+
+- MalformedTrailerError for a missing, different, or extra trailer (ReadChunk) and for an ACL body (DataAsBytes), the InvalidPart message, a callback sending MalformedTrailerError, `X-Amz-Expires=0`, the `ec2` service message, POST credential and `x-amz-date` errors as `InvalidArgument`, a POST `x-amz-date` a day after the scope date accepted, two-property object conditions, and conditions checked after substitution. Compatibility scenarios for `X-Amz-Expires=0`, the `ec2` message, a missing trailer, and a POST without `Content-Type` (stored as `binary/octet-stream`)
+
 v8.3.2 (2026-12-12)
 
 Republishes 8.3.1 with the right binaries. The S3Server 8.3.0 and 8.3.1 packages on nuget.org were packed from stale build output and contain the 8.2.1 library under the new version numbers; they are unlisted. 8.3.2 contains everything described for 8.3.0 and 8.3.1 below. No code change from 8.3.1.

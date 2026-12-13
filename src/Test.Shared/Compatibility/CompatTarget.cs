@@ -181,10 +181,11 @@ namespace Test.Shared.Compatibility
         /// <param name="scopeDate">Credential scope date, or null for today's.</param>
         /// <param name="authorization">Authorization header to add, or null.</param>
         /// <param name="token">Cancellation token.</param>
+        /// <param name="expiresSeconds">X-Amz-Expires.</param>
         /// <returns>Response.</returns>
-        public async Task<CompatResponse> GetPresignedAsync(string key, string service = "s3", string terminal = "aws4_request", string scopeDate = null, string authorization = null, CancellationToken token = default)
+        public async Task<CompatResponse> GetPresignedAsync(string key, string service = "s3", string terminal = "aws4_request", string scopeDate = null, string authorization = null, CancellationToken token = default, int expiresSeconds = 300)
         {
-            string url = SigV4Signer.Presign("GET", Endpoint + "/" + Bucket + "/" + SigV4Signer.UriEncode(key, true), _AccessKey, _SecretKey, Region, DateTime.UtcNow, 300, service, terminal, scopeDate);
+            string url = SigV4Signer.Presign("GET", Endpoint + "/" + Bucket + "/" + SigV4Signer.UriEncode(key, true), _AccessKey, _SecretKey, Region, DateTime.UtcNow, expiresSeconds, service, terminal, scopeDate);
             using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, url))
             {
                 if (authorization != null) request.Headers.TryAddWithoutValidation("Authorization", authorization);

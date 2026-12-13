@@ -225,6 +225,63 @@ namespace Test.Shared.Tests
                 }
             }, token).ConfigureAwait(false);
 
+            foreach (string[] c in new[]
+            {
+                new[] { "no trailer", "3\r\nabc\r\n0\r\n\r\n" },
+                new[] { "a different trailer", "3\r\nabc\r\n0\r\nx-amz-checksum-sha256:AAAA\r\n\r\n" },
+                new[] { "an extra trailer", "3\r\nabc\r\n0\r\nx-amz-checksum-crc32:NSRBwg==\r\nx-amz-checksum-sha1:AAAA\r\n\r\n" }
+            })
+            {
+                string what = c[0];
+                byte[] framed = Encoding.ASCII.GetBytes(c[1]);
+                await runner.RunTestAsync("aws-chunked PutObject naming x-amz-checksum-crc32 in x-amz-trailer but sending " + what + " is 400 MalformedTrailerError and nothing is stored", async (ct) =>
+                {
+                    Dictionary<string, string> headers = new Dictionary<string, string>
+                    {
+                        { "Content-Encoding", "aws-chunked" },
+                        { "x-amz-content-sha256", "STREAMING-UNSIGNED-PAYLOAD-TRAILER" },
+                        { "x-amz-decoded-content-length", "3" },
+                        { "x-amz-trailer", "x-amz-checksum-crc32" }
+                    };
+
+                    using (ChunkedServer s = new ChunkedServer(useReadChunk: true))
+                    using (TcpClient client = await s.ConnectAsync().ConfigureAwait(false))
+                    {
+                        NetworkStream network = client.GetStream();
+                        await WriteAsync(network, ChunkedPut(s, "/bucket/trailer.txt", headers, HttpChunks(framed, 5)), ct).ConfigureAwait(false);
+                        RawResponse response = await RawResponse.ReadAsync(network, ct).ConfigureAwait(false);
+                        AssertHelper.AreEqual(400, response.StatusCode, "status: " + response.Body);
+                        AssertHelper.StringContains(response.Body, "<Code>MalformedTrailerError</Code>", "code");
+                        AssertHelper.StringContains(response.Body, "The request contained trailing data that was not well-formed or did not conform to our published schema.", "message");
+                        AssertHelper.AreEqual(0, s.LastBody.Length, "the callback never finished storing");
+                        AssertHelper.IsTrue(s.LastException is S3Exception, "ReadChunk threw S3Exception");
+                    }
+                }, token).ConfigureAwait(false);
+            }
+
+            await runner.RunTestAsync("aws-chunked ACL body (DataAsBytes) missing the trailer x-amz-trailer names is 400 MalformedTrailerError", async (ct) =>
+            {
+                string acp = "<AccessControlPolicy><Owner><ID>admin</ID></Owner><AccessControlList></AccessControlList></AccessControlPolicy>";
+                string aws = acp.Length.ToString("x") + "\r\n" + acp + "\r\n0\r\n\r\n";
+                Dictionary<string, string> headers = new Dictionary<string, string>
+                {
+                    { "Content-Encoding", "aws-chunked" },
+                    { "x-amz-content-sha256", "STREAMING-UNSIGNED-PAYLOAD-TRAILER" },
+                    { "x-amz-trailer", "x-amz-checksum-crc32" }
+                };
+
+                using (ChunkedServer s = new ChunkedServer())
+                using (TcpClient client = await s.ConnectAsync().ConfigureAwait(false))
+                {
+                    NetworkStream network = client.GetStream();
+                    await WriteAsync(network, ChunkedPut(s, "/bucket/key.txt?acl", headers, HttpChunks(Encoding.ASCII.GetBytes(aws), 40)), ct).ConfigureAwait(false);
+                    RawResponse response = await RawResponse.ReadAsync(network, ct).ConfigureAwait(false);
+                    AssertHelper.AreEqual(400, response.StatusCode, "status: " + response.Body);
+                    AssertHelper.StringContains(response.Body, "<Code>MalformedTrailerError</Code>", "code");
+                    AssertHelper.AreEqual(0, s.Callbacks, "callback not invoked");
+                }
+            }, token).ConfigureAwait(false);
+
             await runner.RunTestAsync("Transfer-Encoding chunked PutObjectAcl with an aws-chunked body: the policy is decoded", async (ct) =>
             {
                 string acp = "<AccessControlPolicy><Owner><ID>admin</ID></Owner><AccessControlList></AccessControlList></AccessControlPolicy>";
