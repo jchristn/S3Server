@@ -11,7 +11,9 @@
     using WatsonWebserver.Core;
 
     /// <summary>
-    /// S3 response.
+    /// S3 response.  On a request S3Server handles, every Send first reads and discards whatever part of an HTTP/1.1
+    /// request body is still unread, up to OperationLimitsSettings.UnreadBodyDrainMaxBytes and UnreadBodyDrainTimeoutMs,
+    /// so a client still writing its body receives the response rather than a connection reset.
     /// </summary>
     public class S3Response
     {
@@ -142,6 +144,22 @@
         private S3Request _S3Request = null;
         private Stream _RequestData = null;
         private bool _IsHead = false;
+        private bool _Drained = false;
+
+        #endregion
+
+        #region Internal-Members
+
+        /// <summary>
+        /// Most bytes of an unread request body to discard before sending (OperationLimitsSettings.UnreadBodyDrainMaxBytes).
+        /// 0 disables.  S3Server sets it; a response built outside S3Server does not drain.
+        /// </summary>
+        internal long UnreadBodyDrainMaxBytes { get; set; } = 0;
+
+        /// <summary>
+        /// Longest time to spend discarding an unread request body (OperationLimitsSettings.UnreadBodyDrainTimeoutMs).
+        /// </summary>
+        internal int UnreadBodyDrainTimeoutMs { get; set; } = 0;
 
         #endregion
 
@@ -353,6 +371,8 @@
 
         private async Task<bool> SendToClient()
         {
+            await DrainUnreadRequestBodyAsync().ConfigureAwait(false);
+
             using (TelemetryStage stage = RequestTelemetry.StartCurrentStage(S3ServerTelemetryNames.StageSend))
             {
                 try
@@ -368,6 +388,8 @@
 
         private async Task<bool> SendToClient(byte[] data)
         {
+            await DrainUnreadRequestBodyAsync().ConfigureAwait(false);
+
             using (TelemetryStage stage = RequestTelemetry.StartCurrentStage(S3ServerTelemetryNames.StageSend))
             {
                 try
@@ -383,6 +405,12 @@
 
         private async Task<bool> SendToClient(long contentLength, Stream stream)
         {
+            // A response that echoes the request body reads the body itself.
+            if (stream != null && (ReferenceEquals(stream, _RequestData) || (_S3Request != null && ReferenceEquals(stream, _S3Request.Data))))
+                _Drained = true;
+
+            await DrainUnreadRequestBodyAsync().ConfigureAwait(false);
+
             using (TelemetryStage stage = RequestTelemetry.StartCurrentStage(S3ServerTelemetryNames.StageSend))
             {
                 try
@@ -394,6 +422,15 @@
                     throw;
                 }
             }
+        }
+
+        private async Task DrainUnreadRequestBodyAsync()
+        {
+            // An HTTP/1.1 connection is closed after a response sent before the request body was read; the client would
+            // see a TCP reset instead of this response if unread bytes were left on the socket.
+            if (_Drained || _S3Request == null || UnreadBodyDrainMaxBytes < 1 || UnreadBodyDrainTimeoutMs < 1) return;
+            _Drained = true;
+            await _S3Request.DrainUnreadBodyAsync(UnreadBodyDrainMaxBytes, UnreadBodyDrainTimeoutMs).ConfigureAwait(false);
         }
 
         private void SetResponseHeaders()

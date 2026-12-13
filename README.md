@@ -165,7 +165,9 @@ S3ServerSettings settings = new S3ServerSettings
     // Required: Webserver configuration
     Webserver = new WebserverSettings("localhost", 8000, false),
 
-    // Optional: Logger for diagnostic output
+    // Recommended: Logger.  Every error S3Server answers is logged through it, including each
+    // unhandled exception answered 500 InternalError (with the exception); without a Logger,
+    // those are not reported anywhere.  See Logging below.
     Logger = (msg) => Console.WriteLine(msg),
 
     // Optional: Enable specific logging categories
@@ -179,7 +181,9 @@ S3ServerSettings settings = new S3ServerSettings
     // Optional: Operation limits
     OperationLimits = new OperationLimitsSettings
     {
-        MaxPutObjectSize = 5368709120 // 5GB default
+        MaxPutObjectSize = 134217728,          // 128 MiB default
+        UnreadBodyDrainMaxBytes = 67108864,    // 64 MiB default (see Operation Limits)
+        UnreadBodyDrainTimeoutMs = 5000        // 5 seconds default
     },
 
     // Optional: Enable AWS Signature V4 validation
@@ -215,6 +219,18 @@ S3ServerSettings settings = new S3ServerSettings
 settings.Telemetry.Enable = true;
 settings.Telemetry.IncludeObjectKeys = false; // object keys on spans are opt-in
 ```
+
+### Logging
+
+`S3ServerSettings.Logger` is an `Action<string>`; S3Server writes its diagnostics through it and never to the console. Set it to anything that takes a string:
+
+```csharp
+settings.Logger = Console.WriteLine;                              // console
+settings.Logger = (msg) => logger.LogInformation("{Message}", msg); // Microsoft.Extensions.Logging ILogger
+settings.Logger = (msg) => Log.Information(msg);                  // Serilog
+```
+
+With a Logger set, S3Server logs every error it answers, on the line `[S3Server] answering <status> <code> for request <request ID> (<method> <path>)`: client errors (4xx) with the error message, and every `500 InternalError` with the whole exception that caused it, whether it came from a callback, a hook, or S3Server itself. Exceptions the webserver catches outside S3Server's request handler are logged as `[S3Server] webserver exception`. Without a Logger, a `500` is still answered (with `x-amz-request-id`) and counted by telemetry, but the exception is not reported anywhere, so set one in production. `Logging.HttpRequests`, `Logging.S3Requests`, and `Logging.SignatureV4Validation` add per-request detail on top.
 
 ### Telemetry
 
@@ -313,6 +329,14 @@ server.Service.GetSecretKey = (ctx) =>
 ```
 
 Signature V4 is accepted in either form Amazon S3 accepts: the `Authorization` header, or the query string of a presigned URL (`X-Amz-Algorithm`, `X-Amz-Credential`, `X-Amz-Date`, `X-Amz-Expires`, `X-Amz-SignedHeaders`, `X-Amz-Signature`, as produced by `aws s3 presign`, boto3 `generate_presigned_url`, and the AWS SDKs). For a presigned URL, `ctx.Request.AccessKey`, `Region`, `SignedHeaders`, and `Signature` come from the decoded query, so `GetSecretKey` looks the key up the same way. The signature is computed over `X-Amz-Date` and `UNSIGNED-PAYLOAD` (or the `x-amz-content-sha256` header when the client sends one). Before the secret key is looked up, a presigned URL with a missing or malformed parameter, or an `X-Amz-Expires` that is not 1 to 604800 seconds, is answered with `400 AuthorizationQueryParametersError`; an expired one, or one dated more than 15 minutes in the future, with `403 AccessDenied`.
+
+**Signed payloads.** When `x-amz-content-sha256` is a body hash (64 hexadecimal digits, as the AWS SDKs and CLI send for small uploads and XML bodies), the signature is checked against that value without reading the body, and the body is verified as it is read: `ctx.Request.Data` computes the SHA-256 while the callback reads, and the read that reaches the end of the body throws `S3Exception` with Amazon S3's `400 XAmzContentSHA256Mismatch` (with `ClientComputedContentSHA256` and `S3ComputedContentSHA256`) instead of returning 0. S3Server answers that error even when the callback catches the exception. Nothing is buffered, so a body of any size works (before 8.5.0 the body was read into one byte array, and a body over 2 GiB was answered `500`). `DataAsBytes`, `DataAsString`, and `ReadChunk` perform the same check. The contract for a callback that streams the body:
+
+- read `Data` until a read returns 0 (or `ReadChunk` until `IsFinal`); the hash is only compared at the end of the body
+- do not commit the object (make it visible, or replace an existing version) until that read has returned: write to a temporary location, read to the end, then rename or commit; if the final read throws, discard what was written
+- `DataAsBytes` returns only after the check, but holds the body in memory, so use it only for bodies well under 2 GiB
+
+An `x-amz-content-sha256` that is neither a hash nor one of Amazon S3's literals (`UNSIGNED-PAYLOAD`, `STREAMING-*`) is answered `400 InvalidArgument`, as on Amazon S3. `UNSIGNED-PAYLOAD` and `STREAMING-*` bodies are not hashed (see [Chunked Transfer Encoding](#chunked-transfer-encoding) for aws-chunked). A header-signed request without `x-amz-content-sha256` (which Amazon S3 requires, but some generic SigV4 signers omit) is signed over the body's hash, so S3Server reads that body into memory to verify the signature, and such a body must stay under 2 GiB. Payload hashes are only verified when `EnableSignatures` is `true`.
 
 When `EnableSignatureV2` is `true`, S3Server validates legacy V2 header signatures such as `Authorization: AWS AWSAccessKeyId:Signature` and V2 signed URLs containing `AWSAccessKeyId`, `Expires`, and `Signature`. Expired V2 signed URLs are rejected. V2 support is intended for compatibility with older S3 clients and S3-compatible storage ecosystems; AWS has deprecated Signature V2, so leave it disabled unless you need that legacy behavior.
 
@@ -634,9 +658,9 @@ S3SignatureVersion SignatureVersion // Version2, Version4, or Unknown
 // Content details
 long ContentLength            // Request body size
 string ContentType            // Content type
-Stream Data                   // Entity body, without HTTP chunk framing (not disposed by S3Server)
-string DataAsString           // Request body as string (fully reads stream; aws-chunked decoded)
-byte[] DataAsBytes            // Request body as bytes (fully reads stream; aws-chunked decoded)
+Stream Data                   // Entity body, without HTTP chunk framing (not disposed by S3Server); verifies a signed payload hash at the end of the body
+string DataAsString           // Request body as string (fully reads stream; aws-chunked decoded; signed payload hash verified)
+byte[] DataAsBytes            // Request body as bytes (fully reads stream; aws-chunked decoded; signed payload hash verified; under 2 GiB)
 bool Chunked                  // Either chunk layer below is present
 bool TransferChunked          // HTTP/1.1 Transfer-Encoding: chunked
 bool AwsChunked               // aws-chunked body (Content-Encoding: aws-chunked or a STREAMING-* payload hash); chunk signatures are not verified
@@ -696,7 +720,7 @@ bool HeaderExists(string key)
 bool QuerystringExists(string key)
 string RetrieveHeaderValue(string key)
 string RetrieveQueryValue(string key)   // URL-decoded value, or null if absent
-Task<Chunk> ReadChunk()       // Read the next chunk of the innermost chunk layer (see Chunked Transfer Encoding)
+Task<Chunk> ReadChunk()       // Read the next chunk of the innermost chunk layer, or the next 64 KiB of a Content-Length body (see Chunked Transfer Encoding)
 Task<Chunk> ReadChunk(CancellationToken token)
 ```
 
@@ -795,6 +819,10 @@ throw new S3Exception(e);
 ```
 
 `Error.WireCode` is the code as sent. `ErrorCode.NoSuchTagSetError` is sent as Amazon S3's `NoSuchTagSet`.
+
+Default messages are Amazon S3's, word for word, including where Amazon S3 ends a message without a period (for example `MalformedXML`: "The XML you provided was not well-formed or did not validate against our published schema", `NoSuchBucket`: "The specified bucket does not exist", `AccessDenied`: "Access Denied"). An empty XML body is refused before it is parsed: `400 MissingRequestBodyError` ("Request Body is empty"), or `400 InvalidRequest` ("You must specify at least one part") for CompleteMultipartUpload.
+
+An exception other than `S3Exception` thrown by a callback or hook is answered `500 InternalError` and logged through `Settings.Logger` with the exception (see [Logging](#logging)), unless reading the request body failed first, in which case the body's error is sent (`IncompleteBody`, `EntityTooLarge`, `XAmzContentSHA256Mismatch`).
 
 ### Conditional Requests (304 Not Modified)
 
@@ -1026,7 +1054,7 @@ Control maximum upload sizes:
 ```csharp
 settings.OperationLimits = new OperationLimitsSettings
 {
-    // Maximum size for single PutObject (default 5GB)
+    // Maximum size for single PutObject (default 128 MiB; Amazon S3 allows 5 GiB)
     MaxPutObjectSize = 5368709120
 };
 ```
@@ -1034,6 +1062,13 @@ settings.OperationLimits = new OperationLimitsSettings
 When exceeded, S3Server automatically returns `EntityTooLarge` error, with `ProposedSize` (the declared size) and `MaxSizeAllowed` when the size is declared by `Content-Length` or `x-amz-decoded-content-length`, and with `MaxSizeAllowed` only for a `Transfer-Encoding: chunked` body that declares no size. The messages are Amazon S3's: "Your proposed upload exceeds the maximum allowed size" and "Your proposed upload is smaller than the minimum allowed size".
 
 **Note:** Multipart upload parts are not subject to this limit individually.
+
+**Early refusals and unread bodies.** When a response is sent before an HTTP/1.1 request's body was read (an `EntityTooLarge` on the declared size, a refused signature, a POST over its policy's `content-length-range`, `RejectChunkedTransferEncoding`, or a hook or callback that answers without reading), the webserver closes the connection afterward. Closing a socket with unread bytes makes the operating system send a TCP reset, and a client still writing its body (.NET `HttpClient`, the AWS SDKs, curl) reports a connection reset instead of the error. So before sending, S3Server reads and discards the rest of the body, up to `UnreadBodyDrainMaxBytes` (default 64 MiB) or `UnreadBodyDrainTimeoutMs` (default 5000), whichever comes first; a client whose remaining body is larger may still see a reset. Set either to 0 to disable draining. HTTP/2 and HTTP/3 requests are not drained (only the request's stream is reset). A chunked body the application read through `ctx.Http.Request` directly is left alone.
+
+```csharp
+settings.OperationLimits.UnreadBodyDrainMaxBytes = 64L * 1024 * 1024;
+settings.OperationLimits.UnreadBodyDrainTimeoutMs = 5000;
+```
 
 ### Browser-Based POST Uploads
 
@@ -1060,6 +1095,7 @@ The response follows Amazon S3: `success_action_redirect` gives `303` to that UR
 
 ## Known Limitations
 
+- **Payload hashes without signatures**: a signed `x-amz-content-sha256` body hash is verified only when `EnableSignatures` is `true`, and only when the callback reads the body to its end (see [AWS Signature Validation](#aws-signature-validation)); a header-signed request without `x-amz-content-sha256` is buffered in memory to verify its signature
 - **Chunk signature validation**: S3Server has no chunk signature verifier. The per-chunk signatures of `STREAMING-AWS4-HMAC-SHA256-PAYLOAD[-TRAILER]` bodies and the trailer signature are not verified anywhere (the request's seed signature is), including the XML bodies S3Server decodes for callbacks; aws-chunked trailer checksums are exposed in `Trailers` but not verified
 - **Plain `Transfer-Encoding: chunked`** without aws-chunked is accepted by default; set `RejectChunkedTransferEncoding` to answer PutObject and UploadPart with Amazon S3's `501 NotImplemented`
 - **Lifecycle rules are not enforced**: S3Server parses and validates lifecycle configurations; expiring objects is left to the application
@@ -1167,6 +1203,10 @@ Have a feature request or found an issue? Please [file an issue on GitHub](https
 ## Version History
 
 Refer to [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
+
+## New in v8.5.0
+
+- Signed payloads are verified while the body streams (`XAmzContentSHA256Mismatch` at the end of `Data`, `DataAsBytes`, or `ReadChunk`), so signed bodies over 2 GiB work; an invalid `x-amz-content-sha256` is `400 InvalidArgument`; every `500` is logged through `Settings.Logger`; early refusals drain the unread body (`OperationLimits.UnreadBodyDrainMaxBytes`, `UnreadBodyDrainTimeoutMs`) so clients receive the error instead of a reset; default messages without Amazon S3's trailing periods; empty XML bodies are `400`, not `500`. See [CHANGELOG.md](CHANGELOG.md)
 
 ## New in v8.4.0
 

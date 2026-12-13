@@ -222,6 +222,55 @@ namespace Test.Shared.Compatibility
         }
 
         /// <summary>
+        /// Send a signed object request whose x-amz-content-sha256 is a given value (for example the hash of another body,
+        /// or a value that is not a hash), sent with Content-Length.
+        /// </summary>
+        /// <param name="method">HTTP method.</param>
+        /// <param name="key">Object key.</param>
+        /// <param name="body">Body.  Null is sent as empty.</param>
+        /// <param name="payloadHash">Literal x-amz-content-sha256 value, signed as sent.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>Response.</returns>
+        public async Task<CompatResponse> SendWithPayloadHashAsync(HttpMethod method, string key, byte[] body, string payloadHash, CancellationToken token = default)
+        {
+            string url = Endpoint + "/" + Bucket + "/" + SigV4Signer.UriEncode(key, true);
+            using (HttpRequestMessage request = new HttpRequestMessage(method, url))
+            {
+                request.Content = new ByteArrayContent(body ?? Array.Empty<byte>());
+                request.Content.Headers.ContentType = null;
+                SigV4Signer.Sign(request, null, _AccessKey, _SecretKey, Region, DateTime.UtcNow, payloadHash);
+                return await Capture(_Client, request, token).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// Send an unsigned (anonymous) object request.
+        /// </summary>
+        /// <param name="method">HTTP method.</param>
+        /// <param name="key">Object key.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>Response.</returns>
+        public async Task<CompatResponse> SendAnonymousAsync(HttpMethod method, string key, CancellationToken token = default)
+        {
+            string url = Endpoint + "/" + Bucket + "/" + SigV4Signer.UriEncode(key, true);
+            using (HttpRequestMessage request = new HttpRequestMessage(method, url))
+            {
+                return await Capture(_Client, request, token).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// A target for the same endpoint, bucket, and prefix that signs with another secret key (for signature failures).
+        /// Dispose it after use; it does not clean up the prefix.
+        /// </summary>
+        /// <param name="secretKey">Secret key.</param>
+        /// <returns>Target.</returns>
+        public CompatTarget WithSecretKey(string secretKey)
+        {
+            return new CompatTarget(Endpoint, Bucket, Region, _AccessKey, secretKey, IsAmazon, Prefix);
+        }
+
+        /// <summary>
         /// Send a signed object request whose body is sent with Transfer-Encoding: chunked (no Content-Length), signed
         /// with a literal payload hash such as STREAMING-UNSIGNED-PAYLOAD-TRAILER.
         /// </summary>

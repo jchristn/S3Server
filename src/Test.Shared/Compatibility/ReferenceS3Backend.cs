@@ -130,6 +130,8 @@ namespace Test.Shared.Compatibility
                 return ToS3Object(ctx.Request.Key, o, o.Data);
             };
 
+            server.Object.WriteTagging = async (ctx, tagging) => { GetObject(ctx.Request.Bucket, ctx.Request.Key); };
+
             server.Object.Post = async (ctx) =>
             {
                 ConcurrentDictionary<string, ReferenceObject> b = GetBucket(ctx.Request.Bucket);

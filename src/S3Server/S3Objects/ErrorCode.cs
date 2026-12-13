@@ -13,7 +13,7 @@
     public enum ErrorCode
     {
         /// <summary>
-        /// Access denied.
+        /// Access Denied
         /// </summary>
         [EnumMember(Value = "AccessDenied")]
         [XmlEnum(Name = "AccessDenied")]
@@ -146,7 +146,7 @@
         InternalError,
 
         /// <summary>
-        /// The AWS access key ID you provided does not exist in our records.
+        /// The AWS Access Key Id you provided does not exist in our records.
         /// </summary>
         [EnumMember(Value = "InvalidAccessKeyId")]
         [XmlEnum(Name = "InvalidAccessKeyId")]
@@ -181,7 +181,7 @@
         InvalidBucketState,
 
         /// <summary>
-        /// The Content-MD5 you specified is not valid.
+        /// The Content-MD5 you specified was invalid.
         /// </summary>
         [EnumMember(Value = "InvalidDigest")]
         [XmlEnum(Name = "InvalidDigest")]
@@ -223,7 +223,7 @@
         InvalidPart,
 
         /// <summary>
-        /// The list of parts was not in ascending order. Parts list must be specified in order by part number.
+        /// The list of parts was not in ascending order. Parts must be ordered by part number.
         /// </summary>
         [EnumMember(Value = "InvalidPartOrder")]
         [XmlEnum(Name = "InvalidPartOrder")]
@@ -272,7 +272,7 @@
         InvalidSOAPRequest,
 
         /// <summary>
-        /// The storage class you specified is not valid.
+        /// The storage class you specified is not valid
         /// </summary>
         [EnumMember(Value = "InvalidStorageClass")]
         [XmlEnum(Name = "InvalidStorageClass")]
@@ -300,14 +300,14 @@
         InvalidURI,
 
         /// <summary>
-        /// Your key is too long.
+        /// Your key is too long
         /// </summary>
         [EnumMember(Value = "KeyTooLongError")]
         [XmlEnum(Name = "KeyTooLongError")]
         KeyTooLongError,
 
         /// <summary>
-        /// The XML you provided was not well-formed or did not validate against our published schema.
+        /// The XML you provided was not well-formed or did not validate against our published schema
         /// </summary>
         [EnumMember(Value = "MalformedACLError")]
         [XmlEnum(Name = "MalformedACLError")]
@@ -321,7 +321,7 @@
         MalformedPOSTRequest,
 
         /// <summary>
-        /// The XML you provided was not well-formed or did not validate against our published schema.
+        /// The XML you provided was not well-formed or did not validate against our published schema
         /// </summary>
         [EnumMember(Value = "MalformedXML")]
         [XmlEnum(Name = "MalformedXML")]
@@ -370,7 +370,7 @@
         MissingContentLength,
 
         /// <summary>
-        /// Request body is empty.
+        /// Request Body is empty
         /// </summary>
         [EnumMember(Value = "MissingRequestBodyError")]
         [XmlEnum(Name = "MissingRequestBodyError")]
@@ -398,14 +398,14 @@
         NoLoggingStatusForKey,
 
         /// <summary>
-        /// The specified bucket does not exist.
+        /// The specified bucket does not exist
         /// </summary>
         [EnumMember(Value = "NoSuchBucket")]
         [XmlEnum(Name = "NoSuchBucket")]
         NoSuchBucket,
 
         /// <summary>
-        /// The specified bucket does not have a bucket policy.
+        /// The bucket policy does not exist
         /// </summary>
         [EnumMember(Value = "NoSuchBucketPolicy")]
         [XmlEnum(Name = "NoSuchBucketPolicy")]
@@ -434,7 +434,7 @@
         NoSuchTagSetError,
 
         /// <summary>
-        /// The specified multipart upload does not exist. The upload ID might be invalid, or the multipart upload might have been aborted or completed.
+        /// The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or completed.
         /// </summary>
         [EnumMember(Value = "NoSuchUpload")]
         [XmlEnum(Name = "NoSuchUpload")]
@@ -448,7 +448,7 @@
         NoSuchVersion,
 
         /// <summary>
-        /// A header you provided implies functionality that is not implemented.
+        /// A header you provided implies functionality that is not implemented
         /// </summary>
         [EnumMember(Value = "NotImplemented")]
         [XmlEnum(Name = "NotImplemented")]
@@ -518,7 +518,7 @@
         RequestTimeout,
 
         /// <summary>
-        /// The difference between the request time and the server's time is too large.
+        /// The difference between the request time and the current time is too large.
         /// </summary>
         [EnumMember(Value = "RequestTimeTooSkewed")]
         [XmlEnum(Name = "RequestTimeTooSkewed")]
@@ -532,7 +532,7 @@
         RequestTorrentOfBucketError,
 
         /// <summary>
-        /// The request signature we calculated does not match the signature you provided.
+        /// The request signature we calculated does not match the signature you provided. Check your key and signing method.
         /// </summary>
         [EnumMember(Value = "SignatureDoesNotMatch")]
         [XmlEnum(Name = "SignatureDoesNotMatch")]
@@ -674,6 +674,16 @@
         /// </summary>
         [EnumMember(Value = "NoSuchTagSet")]
         [XmlEnum(Name = "NoSuchTagSet")]
-        NoSuchTagSet
+        NoSuchTagSet,
+
+        /// <summary>
+        /// The SHA-256 of the request body is not the x-amz-content-sha256 value the client signed.  Maps to HTTP 400.
+        /// S3Server answers it when a Signature Version 4 request signs a body hash and the body read to its end differs
+        /// (see S3Request.Data); Error.ClientComputedContentSHA256 and Error.S3ComputedContentSHA256 carry both hashes, as
+        /// Amazon S3 sends them.
+        /// </summary>
+        [EnumMember(Value = "XAmzContentSHA256Mismatch")]
+        [XmlEnum(Name = "XAmzContentSHA256Mismatch")]
+        XAmzContentSHA256Mismatch
     }
 }

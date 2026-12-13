@@ -8,6 +8,7 @@
     using System.Text;
     using System.Linq;
     using System.Net;
+    using System.Reflection;
     using System.Text.Json.Serialization;
     using System.Threading;
     using System.Threading.Tasks;
@@ -838,7 +839,21 @@
         /// aws-chunked body (AwsChunked) is returned with its aws-chunked framing, which the application decodes, or reads
         /// frame by frame with ReadChunk.  Forward-only; read it once, and do not mix it with ReadChunk.
         /// S3Server does not dispose this stream; the webserver owns the connection it reads from.
+        /// <para>
+        /// Signed payloads: when signature validation accepts a Signature Version 4 request whose x-amz-content-sha256 is a
+        /// body hash (not UNSIGNED-PAYLOAD or a STREAMING-* value), this stream computes the SHA-256 of the body as it is
+        /// read, without buffering it, so bodies of any size are verified.  The read that reaches the end of the body
+        /// compares the hash and, when it differs, throws S3Exception with 400 XAmzContentSHA256Mismatch (Amazon S3's code,
+        /// message, ClientComputedContentSHA256, and S3ComputedContentSHA256) instead of returning 0; a body shorter than
+        /// its Content-Length throws S3Exception with IncompleteBody.  S3Server answers with that error even if the callback
+        /// catches it.  The check runs only when the body is read to its end, so a callback that streams Data must read
+        /// until a read returns 0, and must not commit (make visible, or replace an existing object with) what it stored
+        /// until that read has returned 0: write to a temporary location, read to the end, then commit.  DataAsBytes,
+        /// DataAsString, and ReadChunk perform the same check.
+        /// </para>
         /// </summary>
+        /// <exception cref="S3Exception">Thrown by a read at the end of a signed payload whose hash differs
+        /// (XAmzContentSHA256Mismatch) or that ended early (IncompleteBody).</exception>
         [JsonIgnore]
         public Stream Data { get; private set; } = null;
 
@@ -863,9 +878,12 @@
         /// aws-chunked framing of a streaming-signature body (AwsChunked), whose trailing headers are added to Trailers.
         /// S3Server reads XML request bodies (ACLs, ownership controls, tagging, lifecycle, and the others) this way, so a
         /// client may send any of them aws-chunked.  Chunk signatures, the trailer signature, and trailing checksums are
-        /// not verified (see AwsChunked).  Do not mix with reading Data or ReadChunk.
+        /// not verified (see AwsChunked).  A signed payload hash is verified (see Data).  Do not mix with reading Data or
+        /// ReadChunk.  A body larger than a .NET byte array holds (about 2 GiB) cannot be buffered: read Data instead.
         /// </summary>
-        /// <exception cref="S3Exception">The aws-chunked framing is malformed or ends early (IncompleteBody).</exception>
+        /// <exception cref="S3Exception">The aws-chunked framing is malformed or ends early (IncompleteBody), or a signed
+        /// payload's hash differs (XAmzContentSHA256Mismatch).</exception>
+        /// <exception cref="InvalidOperationException">The body's Content-Length is larger than a byte array holds.</exception>
         [JsonIgnore]
         public byte[] DataAsBytes
         {
@@ -873,6 +891,16 @@
             {
                 if (_DecodedBody != null) return _DecodedBody;
                 if (_HttpRequest == null) return null;
+
+                if (!_HttpRequest.ChunkedTransfer && _HttpRequest.ContentLength > _MaxBufferedBodyLength)
+                    throw new InvalidOperationException(
+                        "The request body is " + _HttpRequest.ContentLength + " bytes, more than a byte array holds; read S3Request.Data instead of DataAsBytes or DataAsString.");
+
+                if (_PayloadHash != null)
+                {
+                    _DecodedBody = ReadVerifiedBody();
+                    return _DecodedBody;
+                }
 
                 byte[] raw = _HttpRequest.DataAsBytes;
                 if (raw == null || !AwsChunked)
@@ -916,6 +944,12 @@
         private HttpChunkedRequestStream _ChunkedBody = null;
         private byte[] _DecodedBody = null;
         private S3Exception _BodyError = null;
+        private PayloadHashStream _PayloadHash = null;
+        private static readonly PropertyInfo _BodyCompleteProperty = FindBodyCompleteProperty();
+
+        // Array.MaxLength (byte arrays) on .NET 6 and later.
+        private const long _MaxBufferedBodyLength = 0x7FFFFFC7;
+        private const int _ReadChunkSize = 65536;
 
         #endregion
 
@@ -1067,8 +1101,12 @@
         /// body, whether or not the request also used <c>Transfer-Encoding: chunked</c>; Chunk.Metadata holds the text after
         /// ';' (for example <c>chunk-signature=...</c>), and after the final frame Trailers holds the trailing headers.
         /// Otherwise, for a <c>Transfer-Encoding: chunked</c> body, this is the next HTTP chunk.
+        /// Otherwise (a body sent with Content-Length), this is the next block of up to 64 KiB of Data, and the final chunk
+        /// is an empty chunk with IsFinal true.
         /// Continue until Chunk.IsFinal is true.  Do not mix with reading Data.  Not thread-safe.
-        /// S3Server does not verify chunk signatures, the trailer signature, or trailing checksums (see AwsChunked).
+        /// S3Server does not verify chunk signatures, the trailer signature, or trailing checksums (see AwsChunked).  A
+        /// signed payload hash is verified (see Data): reading the final chunk throws XAmzContentSHA256Mismatch when the
+        /// body's hash differs, so do not commit what was stored until the final chunk has been returned.
         /// </summary>
         /// <returns>Chunk.</returns>
         /// <exception cref="IOException">The body ended or its framing broke before the final chunk.</exception>
@@ -1084,9 +1122,9 @@
         /// <param name="token">Cancellation token.</param>
         /// <returns>Chunk.</returns>
         /// <exception cref="IOException">The body ended or its framing broke before the final chunk.</exception>
-        /// <exception cref="S3Exception">The body exceeded a size limit S3Server enforces (EntityTooLarge), or the trailers
+        /// <exception cref="S3Exception">The body exceeded a size limit S3Server enforces (EntityTooLarge), the trailers
         /// after the final aws-chunked frame are not the ones x-amz-trailer names (MalformedTrailerError, as Amazon S3
-        /// answers; store nothing).</exception>
+        /// answers; store nothing), or a signed payload's hash differs (XAmzContentSHA256Mismatch; store nothing).</exception>
         /// <exception cref="OperationCanceledException">The token was canceled.</exception>
         public async Task<Chunk> ReadChunk(CancellationToken token)
         {
@@ -1118,7 +1156,37 @@
             }
 
             if (_ChunkedBody != null)
-                return await _ChunkedBody.ReadChunkAsync(token).ConfigureAwait(false);
+            {
+                Chunk httpChunk = await _ChunkedBody.ReadChunkAsync(token).ConfigureAwait(false);
+                if (_PayloadHash != null)
+                {
+                    _PayloadHash.Observe(httpChunk.Data);
+                    if (httpChunk.IsFinal) _PayloadHash.Complete();
+                }
+
+                return httpChunk;
+            }
+
+            if (!_HttpRequest.ChunkedTransfer && (_HttpRequest.Protocol == HttpProtocol.Http1 || _PayloadHash != null))
+            {
+                // A body sent with Content-Length has no chunks; return Data (which verifies a signed payload) in blocks.
+                Chunk block = new Chunk();
+                if (Data == null)
+                {
+                    block.Data = Array.Empty<byte>();
+                    block.Length = 0;
+                    block.IsFinal = true;
+                    return block;
+                }
+
+                byte[] buffer = new byte[_ReadChunkSize];
+                int read = await Data.ReadAsync(buffer, 0, buffer.Length, token).ConfigureAwait(false);
+                if (read < buffer.Length) Array.Resize(ref buffer, Math.Max(read, 0));
+                block.Data = buffer;
+                block.Length = buffer.Length;
+                block.IsFinal = read < 1;
+                return block;
+            }
 
             return await _HttpRequest.ReadChunk(token).ConfigureAwait(false);
         }
@@ -1134,6 +1202,113 @@
         internal void SetBodyError(S3Exception error)
         {
             if (_BodyError == null) _BodyError = error;
+        }
+
+        /// <summary>
+        /// Verify the body against the x-amz-content-sha256 hash the client signed as it is read (see Data).  An empty body
+        /// sent with Content-Length is verified at once.
+        /// </summary>
+        /// <param name="expected">The signed payload hash: 64 hexadecimal digits.</param>
+        /// <exception cref="S3Exception">The body is empty and the hash is not the empty body's (XAmzContentSHA256Mismatch).</exception>
+        internal void VerifyPayloadHash(string expected)
+        {
+            if (_PayloadHash != null || String.IsNullOrEmpty(expected)) return;
+
+            long? declared = null;
+            if (_HttpRequest != null && _HttpRequest.Protocol == HttpProtocol.Http1 && !_HttpRequest.ChunkedTransfer)
+                declared = Math.Max(_HttpRequest.ContentLength, 0);
+
+            _PayloadHash = new PayloadHashStream(Data, expected, declared, SetBodyError);
+            Data = _PayloadHash;
+
+            if (declared != null && declared.Value == 0) _PayloadHash.Complete();
+        }
+
+        /// <summary>
+        /// Read and discard the rest of an HTTP/1.1 request body nobody has read, so the client finishes writing it and
+        /// reads the response instead of a TCP reset when the webserver closes the connection.  Stops at maxBytes or after
+        /// timeoutMs.  Never throws.
+        /// </summary>
+        /// <param name="maxBytes">Most bytes to read; 0 or less does nothing.</param>
+        /// <param name="timeoutMs">Longest time to spend, in milliseconds; 0 or less does nothing.</param>
+        /// <returns>Number of bytes discarded.</returns>
+        internal async Task<long> DrainUnreadBodyAsync(long maxBytes, int timeoutMs)
+        {
+            if (maxBytes < 1 || timeoutMs < 1 || _HttpRequest == null) return 0;
+            if (_DecodedBody != null) return 0;
+
+            if (_HttpRequest.ChunkedTransfer)
+            {
+                // Only a chunked body S3Server reads chunk by chunk can be drained; a broken framing cannot.
+                if (!TransferChunked || _ChunkedBody == null || _ChunkedBody.Finished) return 0;
+                if (_ChunkedBody.Failure != null && _ChunkedBody.Failure.Error != null
+                    && _ChunkedBody.Failure.Error.Code == ErrorCode.IncompleteBody) return 0;
+            }
+
+            return await DrainUnreadBodyAsync(_HttpRequest, maxBytes, timeoutMs, _Logger).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Read and discard the rest of an HTTP/1.1 request body, for a request with no S3Request (see the instance method).
+        /// A body sent with Content-Length is read from the webserver's stream, which ends at Content-Length; a chunked body
+        /// through the webserver's chunk reader, only while the webserver reports it incomplete.  Never throws.
+        /// </summary>
+        /// <param name="request">HTTP request.  Null does nothing.</param>
+        /// <param name="maxBytes">Most bytes to read; 0 or less does nothing.</param>
+        /// <param name="timeoutMs">Longest time to spend, in milliseconds; 0 or less does nothing.</param>
+        /// <param name="logger">Logger, or null.</param>
+        /// <returns>Number of bytes discarded.</returns>
+        internal static async Task<long> DrainUnreadBodyAsync(HttpRequestBase request, long maxBytes, int timeoutMs, Action<string> logger)
+        {
+            if (maxBytes < 1 || timeoutMs < 1) return 0;
+            if (request == null || request.Protocol != HttpProtocol.Http1 || request.Data == null) return 0;
+
+            bool chunked = request.ChunkedTransfer;
+            if (!chunked && request.ContentLength <= 0) return 0;
+
+            // The application may have read a chunked body through Http.Request directly; reading past its terminal
+            // chunk would consume the connection's next request.  Drain only when the webserver says it is incomplete.
+            if (chunked && !IsWebserverBodyIncomplete(request)) return 0;
+
+            long discarded = 0;
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+
+            try
+            {
+                using (CancellationTokenSource cts = new CancellationTokenSource(timeoutMs))
+                {
+                    if (chunked)
+                    {
+                        while (discarded < maxBytes && DateTime.UtcNow < deadline)
+                        {
+                            // The webserver's chunk reader continues from the last whole chunk read, and marks the body
+                            // complete at the terminal chunk.
+                            Chunk chunk = await request.ReadChunk(cts.Token).ConfigureAwait(false);
+                            if (chunk == null) break;
+                            if (chunk.Data != null) discarded += chunk.Data.Length;
+                            if (chunk.IsFinal) break;
+                        }
+                    }
+                    else
+                    {
+                        // The webserver bounds this stream at Content-Length, so it never reads into a next request.
+                        byte[] buffer = new byte[_ReadChunkSize];
+                        while (discarded < maxBytes && DateTime.UtcNow < deadline)
+                        {
+                            int want = (int)Math.Min(buffer.Length, maxBytes - discarded);
+                            int read = await request.Data.ReadAsync(buffer, 0, want, cts.Token).ConfigureAwait(false);
+                            if (read < 1) break;
+                            discarded += read;
+                        }
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                logger?.Invoke("[S3Request] stopped discarding the unread request body after " + discarded + " bytes: " + e.Message);
+            }
+
+            return discarded;
         }
 
         /// <summary>
@@ -1407,6 +1582,52 @@
         #endregion
 
         #region Private-Methods
+
+        private static bool IsWebserverBodyIncomplete(HttpRequestBase request)
+        {
+            try
+            {
+                if (_BodyCompleteProperty == null) return false;
+                if (!_BodyCompleteProperty.DeclaringType.IsInstanceOfType(request)) return false;
+                object complete = _BodyCompleteProperty.GetValue(request);
+                return complete is bool done && !done;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static PropertyInfo FindBodyCompleteProperty()
+        {
+            try
+            {
+                Type type = typeof(WatsonWebserver.HttpRequest);
+                PropertyInfo property = type.GetProperty("IsRequestBodyComplete", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                if (property == null || property.PropertyType != typeof(bool)) return null;
+                return property;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private byte[] ReadVerifiedBody()
+        {
+            using (MemoryStream body = new MemoryStream())
+            {
+                byte[] buffer = new byte[_ReadChunkSize];
+                while (true)
+                {
+                    int read = Data.Read(buffer, 0, buffer.Length);
+                    if (read < 1) break;
+                    body.Write(buffer, 0, read);
+                }
+
+                return body.ToArray();
+            }
+        }
 
         private byte[] DecodeAwsChunked(byte[] raw)
         {

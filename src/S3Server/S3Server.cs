@@ -90,6 +90,24 @@
             "Cache-Control"
         };
 
+        // The x-amz-content-sha256 values Amazon S3 accepts besides a SHA-256 of the body.
+        private static readonly HashSet<string> _PayloadHashLiterals = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "UNSIGNED-PAYLOAD",
+            "STREAMING-UNSIGNED-PAYLOAD-TRAILER",
+            "STREAMING-AWS4-HMAC-SHA256-PAYLOAD",
+            "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER",
+            "STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD",
+            "STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD-TRAILER"
+        };
+
+        private const string _InvalidPayloadHashMessage =
+            "x-amz-content-sha256 must be UNSIGNED-PAYLOAD, STREAMING-UNSIGNED-PAYLOAD-TRAILER, STREAMING-AWS4-HMAC-SHA256-PAYLOAD, "
+            + "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER, STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD, "
+            + "STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD-TRAILER or a valid sha256 value.";
+
+        private const string _NoPartsMessage = "You must specify at least one part";
+
         private Dictionary<string, string> _CorsHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         private string _Header = "[S3Server] ";
@@ -147,6 +165,7 @@
             }
 
             _Webserver = new Webserver(_Settings.Webserver, RequestHandler);
+            if (_Webserver.Events != null) _Webserver.Events.ExceptionEncountered += WebserverExceptionEncountered;
 
             // The webserver adds a Host default header during construction, so filter again afterward.
             if (!_Settings.PreserveWebserverDefaultHeaders)
@@ -278,6 +297,9 @@
                 }
 
                 rt?.Describe(s3ctx);
+
+                s3ctx.Response.UnreadBodyDrainMaxBytes = _Settings.OperationLimits.UnreadBodyDrainMaxBytes;
+                s3ctx.Response.UnreadBodyDrainTimeoutMs = _Settings.OperationLimits.UnreadBodyDrainTimeoutMs;
 
                 using (s3ctx)
                 {
@@ -732,7 +754,7 @@
                             {
                                 try
                                 {
-                                    bucketLogging = SerializationHelper.DeserializeXml<BucketLoggingStatus>(s3ctx.Request.DataAsString);
+                                    bucketLogging = SerializationHelper.DeserializeXml<BucketLoggingStatus>(RequireXmlBody(s3ctx));
                                 }
                                 catch (InvalidOperationException ioe)
                                 {
@@ -756,7 +778,7 @@
                             {
                                 try
                                 {
-                                    tagging = SerializationHelper.DeserializeXml<Tagging>(s3ctx.Request.DataAsString);
+                                    tagging = SerializationHelper.DeserializeXml<Tagging>(RequireXmlBody(s3ctx));
                                 }
                                 catch (InvalidOperationException ioe)
                                 {
@@ -790,7 +812,7 @@
                                         throw new S3Exception(noStatus);
                                     }
 
-                                    versionConfig = SerializationHelper.DeserializeXml<VersioningConfiguration>(s3ctx.Request.DataAsString);
+                                    versionConfig = SerializationHelper.DeserializeXml<VersioningConfiguration>(RequireXmlBody(s3ctx));
                                 }
                                 catch (InvalidOperationException ioe)
                                 {
@@ -814,7 +836,7 @@
                             {
                                 try
                                 {
-                                    wc = SerializationHelper.DeserializeXml<WebsiteConfiguration>(s3ctx.Request.DataAsString);
+                                    wc = SerializationHelper.DeserializeXml<WebsiteConfiguration>(RequireXmlBody(s3ctx));
                                 }
                                 catch (InvalidOperationException ioe)
                                 {
@@ -853,7 +875,7 @@
                             {
                                 try
                                 {
-                                    completeMultipartRequest = SerializationHelper.DeserializeXml<CompleteMultipartUpload>(s3ctx.Request.DataAsString);
+                                    completeMultipartRequest = SerializationHelper.DeserializeXml<CompleteMultipartUpload>(RequireXmlBody(s3ctx, _NoPartsMessage));
                                 }
                                 catch (InvalidOperationException ioe)
                                 {
@@ -914,7 +936,7 @@
                             {
                                 try
                                 {
-                                    delMultiple = SerializationHelper.DeserializeXml<DeleteMultiple>(s3ctx.Request.DataAsString);
+                                    delMultiple = SerializationHelper.DeserializeXml<DeleteMultiple>(RequireXmlBody(s3ctx));
                                 }
                                 catch (InvalidOperationException ioe)
                                 {
@@ -1246,7 +1268,7 @@
                             {
                                 try
                                 {
-                                    selectRequest = SerializationHelper.DeserializeXml<SelectObjectContentRequest>(s3ctx.Request.DataAsString);
+                                    selectRequest = SerializationHelper.DeserializeXml<SelectObjectContentRequest>(RequireXmlBody(s3ctx));
                                 }
                                 catch (InvalidOperationException ioe)
                                 {
@@ -1351,7 +1373,7 @@
                             {
                                 try
                                 {
-                                    legalHold = SerializationHelper.DeserializeXml<LegalHold>(s3ctx.Request.DataAsString);
+                                    legalHold = SerializationHelper.DeserializeXml<LegalHold>(RequireXmlBody(s3ctx));
                                 }
                                 catch (InvalidOperationException ioe)
                                 {
@@ -1375,7 +1397,7 @@
                             {
                                 try
                                 {
-                                    retention = SerializationHelper.DeserializeXml<Retention>(s3ctx.Request.DataAsString);
+                                    retention = SerializationHelper.DeserializeXml<Retention>(RequireXmlBody(s3ctx));
                                 }
                                 catch (InvalidOperationException ioe)
                                 {
@@ -1399,7 +1421,7 @@
                             {
                                 try
                                 {
-                                    tagging = SerializationHelper.DeserializeXml<Tagging>(s3ctx.Request.DataAsString);
+                                    tagging = SerializationHelper.DeserializeXml<Tagging>(RequireXmlBody(s3ctx));
                                 }
                                 catch (InvalidOperationException ioe)
                                 {
@@ -1465,51 +1487,70 @@
             }
             catch (S3Exception s3e)
             {
-                _Settings.Logger?.Invoke(_Header + "S3 exception:" + Environment.NewLine + s3e.ToString());
                 rt?.MarkException(s3e, S3ServerTelemetryNames.StageInternal);
 
-                if (s3ctx != null)
+                try
                 {
-                    Error s3Error = s3e.Error ?? new Error(ErrorCode.InternalError);
-                    if (s3Error.Code == ErrorCode.InternalError && s3ctx.Request.BodyError != null)
-                        s3Error = s3ctx.Request.BodyError.Error;
+                    if (s3ctx != null)
+                    {
+                        Error s3Error = s3e.Error ?? new Error(ErrorCode.InternalError);
+                        if (s3Error.Code == ErrorCode.InternalError && s3ctx.Request.BodyError != null)
+                            s3Error = s3ctx.Request.BodyError.Error;
 
-                    s3ctx.Response.StatusCode = s3Error.HttpStatusCode;
-                    s3ctx.Response.ContentType = Constants.ContentTypeXml;
-                    await s3ctx.Response.Send(s3Error).ConfigureAwait(false);
+                        LogError(s3ctx, s3Error, s3e);
+
+                        s3ctx.Response.StatusCode = s3Error.HttpStatusCode;
+                        s3ctx.Response.ContentType = Constants.ContentTypeXml;
+                        await s3ctx.Response.Send(s3Error).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        // The request could not be parsed into an S3Context (for example, an invalid querystring value).
+                        // Answer with an S3 XML error directly so the client never sees the webserver's default HTML error page.
+                        Error rawError = s3e.Error ?? new Error(ErrorCode.InternalError);
+                        LogError(null, rawError, s3e);
+                        await SendRawError(ctx, rawError).ConfigureAwait(false);
+                    }
                 }
-                else
+                catch (Exception sendException)
                 {
-                    // The request could not be parsed into an S3Context (for example, an invalid querystring value).
-                    // Answer with an S3 XML error directly so the client never sees the webserver's default HTML error page.
-                    await SendRawError(ctx, s3e.Error ?? new Error(ErrorCode.InternalError)).ConfigureAwait(false);
+                    _Settings.Logger?.Invoke(_Header + "unable to send the error response:" + Environment.NewLine + sendException.ToString());
                 }
 
                 return;
             }
             catch (Exception e)
             {
-                _Settings.Logger?.Invoke(_Header + "exception:" + Environment.NewLine + e.ToString());
                 rt?.MarkException(e, S3ServerTelemetryNames.StageInternal);
 
-                if (s3ctx != null && s3ctx.Request.BodyError != null)
+                try
                 {
-                    // Reading the request body failed (truncated or malformed chunked framing, or over a size limit):
-                    // a client error, not a server one.
-                    Error bodyError = s3ctx.Request.BodyError.Error;
-                    s3ctx.Response.StatusCode = bodyError.HttpStatusCode;
-                    s3ctx.Response.ContentType = Constants.ContentTypeXml;
-                    await s3ctx.Response.Send(bodyError).ConfigureAwait(false);
+                    if (s3ctx != null && s3ctx.Request.BodyError != null)
+                    {
+                        // Reading the request body failed (truncated or malformed chunked framing, over a size limit, or a
+                        // signed payload hash mismatch): a client error, not a server one.
+                        Error bodyError = s3ctx.Request.BodyError.Error;
+                        LogError(s3ctx, bodyError, e);
+                        s3ctx.Response.StatusCode = bodyError.HttpStatusCode;
+                        s3ctx.Response.ContentType = Constants.ContentTypeXml;
+                        await s3ctx.Response.Send(bodyError).ConfigureAwait(false);
+                    }
+                    else if (s3ctx != null)
+                    {
+                        LogError(s3ctx, new Error(ErrorCode.InternalError), e);
+                        s3ctx.Response.StatusCode = 500;
+                        s3ctx.Response.ContentType = Constants.ContentTypeXml;
+                        await s3ctx.Response.Send(S3Objects.ErrorCode.InternalError).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        LogError(null, new Error(ErrorCode.InternalError), e);
+                        await SendRawError(ctx, new Error(ErrorCode.InternalError)).ConfigureAwait(false);
+                    }
                 }
-                else if (s3ctx != null)
+                catch (Exception sendException)
                 {
-                    s3ctx.Response.StatusCode = 500;
-                    s3ctx.Response.ContentType = Constants.ContentTypeXml;
-                    await s3ctx.Response.Send(S3Objects.ErrorCode.InternalError).ConfigureAwait(false);
-                }
-                else
-                {
-                    await SendRawError(ctx, new Error(ErrorCode.InternalError)).ConfigureAwait(false);
+                    _Settings.Logger?.Invoke(_Header + "unable to send the error response:" + Environment.NewLine + sendException.ToString());
                 }
 
                 return;
@@ -1562,6 +1603,8 @@
                     throw;
                 }
             }
+
+            ThrowIfBodyFailed(s3ctx);
         }
 
         private async Task<T> InvokeCallbackAsync<T>(S3Context s3ctx, string callback, Func<Task<T>> invoke)
@@ -1569,17 +1612,65 @@
             RequestTelemetry rt = RequestTelemetry.Current;
             if (rt != null) rt.Handler = S3ServerTelemetryNames.HandlerCallback;
 
+            T result;
             using (TelemetryStage stage = rt?.StartCallback(callback))
             {
                 try
                 {
-                    return await invoke().ConfigureAwait(false);
+                    result = await invoke().ConfigureAwait(false);
                 }
                 catch (Exception e) when (TelemetryStage.Fail(stage, e))
                 {
                     throw;
                 }
             }
+
+            ThrowIfBodyFailed(s3ctx);
+            return result;
+        }
+
+        private void ThrowIfBodyFailed(S3Context s3ctx)
+        {
+            // A callback that caught a body failure (a signed payload hash mismatch, a truncated or oversized body) and
+            // returned must not be answered with success: the client's body was not what it signed or declared.
+            if (s3ctx == null || s3ctx.Request == null) return;
+            S3Exception failure = s3ctx.Request.BodyError;
+            if (failure == null) return;
+            if (s3ctx.Http != null && s3ctx.Http.Response != null && s3ctx.Http.Response.ResponseSent) return;
+            _Settings.Logger?.Invoke(_Header + "callback returned after the request body failed: " + failure.Error?.Message);
+            throw failure;
+        }
+
+        private void LogError(S3Context s3ctx, Error error, Exception e)
+        {
+            Action<string> logger = _Settings.Logger;
+            if (logger == null) return;
+
+            string request = "";
+            if (s3ctx != null && s3ctx.Request != null)
+                request = " for request " + s3ctx.Request.RequestId + " (" + s3ctx.Http?.Request?.Method + " " + s3ctx.Http?.Request?.Url?.RawWithoutQuery + ")";
+
+            int status = error != null ? error.HttpStatusCode : 500;
+            if (status >= 500)
+            {
+                // A 500 means an unhandled exception in S3Server or a callback; always log the whole exception.
+                logger(_Header + "answering " + status + " " + (error?.WireCode ?? "InternalError") + request + ", unhandled exception:"
+                    + Environment.NewLine + e.ToString());
+            }
+            else
+            {
+                logger(_Header + "answering " + status + " " + error.WireCode + request + ": " + error.Message
+                    + (e is S3Exception ? "" : Environment.NewLine + e.ToString()));
+            }
+        }
+
+        private void WebserverExceptionEncountered(object sender, ExceptionEventArgs args)
+        {
+            // Exceptions the webserver caught outside S3Server's request handler (for example while reading the request or
+            // sending the response); with no request handler to answer, the webserver may answer 500 or close the connection.
+            if (args == null || _Settings.Logger == null) return;
+            _Settings.Logger(_Header + "webserver exception" + (String.IsNullOrEmpty(args.Url) ? "" : " for " + args.Method + " " + args.Url) + ":"
+                + Environment.NewLine + (args.Exception != null ? args.Exception.ToString() : "(no exception)"));
         }
 
         private async Task<bool> InvokeHookAsync(RequestTelemetry rt, string stageName, Func<S3Context, Task<bool>> hook, S3Context s3ctx)
@@ -1719,6 +1810,61 @@
             return false;
         }
 
+        /// <summary>
+        /// The request's XML body.  An empty body is refused before it is parsed, as Amazon S3 refuses it: with 400
+        /// MissingRequestBodyError ("Request Body is empty"), or with 400 InvalidRequest and the given message.
+        /// </summary>
+        private static string RequireXmlBody(S3Context s3ctx, string invalidRequestMessage = null)
+        {
+            string body = s3ctx.Request.DataAsString;
+            if (!String.IsNullOrWhiteSpace(body)) return body;
+
+            if (invalidRequestMessage == null) throw new S3Exception(new Error(ErrorCode.MissingRequestBodyError));
+            Error invalid = new Error(ErrorCode.InvalidRequest);
+            invalid.Message = invalidRequestMessage;
+            throw new S3Exception(invalid);
+        }
+
+        /// <summary>
+        /// Whether a value is a SHA-256 in hexadecimal (64 digits, either case, as Amazon S3 accepts).
+        /// </summary>
+        internal static bool IsSha256Hex(string value)
+        {
+            if (value == null || value.Length != 64) return false;
+            foreach (char c in value)
+            {
+                bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!hex) return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// The Signature Version 4 signature of a canonical request, with the signing key and scope of result.
+        /// </summary>
+        private static string SignCanonicalRequest(V4SignatureResult result, string canonicalRequest)
+        {
+            string stringToSign = "AWS4-HMAC-SHA256\n"
+                + result.Timestamp + "\n"
+                + result.Timestamp.Substring(0, 8) + "/" + result.Region + "/" + result.Service + "/aws4_request\n"
+                + ToHex(Sha256(Encoding.UTF8.GetBytes(canonicalRequest)));
+            return ToHex(HmacSha256(result.SigningKeyBytes, stringToSign));
+        }
+
+        private static byte[] Sha256(byte[] data)
+        {
+            using (SHA256 sha = SHA256.Create())
+            {
+                return sha.ComputeHash(data);
+            }
+        }
+
+        private static string ToHex(byte[] bytes)
+        {
+            return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
+        }
+
         private async Task SendRawError(HttpContextBase ctx, Error error)
         {
             try
@@ -1731,6 +1877,13 @@
                 if (String.IsNullOrEmpty(error.HostId)) error.HostId = ids.TraceId;
 
                 byte[] bytes = Encoding.UTF8.GetBytes(SerializationHelper.SerializeXml(error));
+
+                // Nothing has read the body; read it so the client receives this error instead of a connection reset.
+                await S3Request.DrainUnreadBodyAsync(
+                    ctx.Request,
+                    _Settings.OperationLimits.UnreadBodyDrainMaxBytes,
+                    _Settings.OperationLimits.UnreadBodyDrainTimeoutMs,
+                    _Settings.Logger).ConfigureAwait(false);
 
                 ctx.Response.ChunkedTransfer = false;
                 ctx.Response.StatusCode = error.HttpStatusCode;
@@ -1809,17 +1962,25 @@
                     if (s3ctx.Http.Request.Headers != null)
                         contentSha256 = s3ctx.Http.Request.Headers["x-amz-content-sha256"];
                     V4PayloadHashEnum payloadHashMode = V4PayloadHashEnum.Signed;
+                    bool signsBodyHash = false;
 
                     if (!String.IsNullOrEmpty(contentSha256))
                     {
-                        if (contentSha256.Equals("STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER", StringComparison.Ordinal))
-                            payloadHashMode = V4PayloadHashEnum.StreamingSignedTrailer;
-                        else if (contentSha256.Equals("STREAMING-AWS4-HMAC-SHA256-PAYLOAD", StringComparison.Ordinal))
-                            payloadHashMode = V4PayloadHashEnum.StreamingSigned;
-                        else if (contentSha256.Equals("UNSIGNED-PAYLOAD", StringComparison.Ordinal))
-                            payloadHashMode = V4PayloadHashEnum.Unsigned;
-                        else if (contentSha256.Equals("STREAMING-UNSIGNED-PAYLOAD-TRAILER", StringComparison.Ordinal))
-                            payloadHashMode = V4PayloadHashEnum.IsStreaming;
+                        // The last line of the canonical request is the x-amz-content-sha256 value itself, so the signature
+                        // is checked without reading the body; a body hash is verified as the body is read (S3Request.Data).
+                        signsBodyHash = IsSha256Hex(contentSha256);
+                        if (!signsBodyHash && !_PayloadHashLiterals.Contains(contentSha256))
+                        {
+                            _Settings.Logger?.Invoke(_Header + "invalid x-amz-content-sha256 '" + contentSha256 + "'");
+                            MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeUnsupported);
+                            Error invalidHash = new Error(ErrorCode.InvalidArgument);
+                            invalidHash.Message = _InvalidPayloadHashMessage;
+                            invalidHash.ArgumentName = "x-amz-content-sha256";
+                            invalidHash.ArgumentValue = contentSha256;
+                            throw new S3Exception(invalidHash);
+                        }
+
+                        payloadHashMode = V4PayloadHashEnum.Unsigned;
                     }
 
                     // A presigned URL is signed over UNSIGNED-PAYLOAD unless the client sent and signed x-amz-content-sha256.
@@ -1832,9 +1993,11 @@
                     if (String.IsNullOrEmpty(timestamp))
                         timestamp = DateTime.UtcNow.ToString(Constants.AmazonTimestampFormatCompact);
 
+                    // Without x-amz-content-sha256 (which Amazon S3 requires, but some SigV4 signers omit), the signature
+                    // covers the body's hash, so the body is read into memory to compute it.
                     object requestBody = null;
                     if (payloadHashMode == V4PayloadHashEnum.Signed)
-                        requestBody = s3ctx.Http.Request.DataAsBytes;
+                        requestBody = s3ctx.Request.DataAsBytes ?? Array.Empty<byte>();
 
                     string sigFullUrl = GetSignatureFullUrl(s3ctx);
 
@@ -1855,21 +2018,32 @@
                         requestBody,
                         payloadHashMode);
 
+                    string canonicalRequest = result.CanonicalRequest;
+                    string expectedSignature = result.Signature;
+                    if (!String.IsNullOrEmpty(contentSha256))
+                    {
+                        canonicalRequest = canonicalRequest.Substring(0, canonicalRequest.Length - result.HashedPayload.Length) + contentSha256;
+                        expectedSignature = SignCanonicalRequest(result, canonicalRequest);
+                    }
+
                     if (_Settings.Logging.SignatureV4Validation && _Settings.Logger != null)
                     {
                         _Settings.Logger(_Header + Environment.NewLine + result);
+                        _Settings.Logger(_Header + "canonical request:" + Environment.NewLine + canonicalRequest);
                         _Settings.Logger(_Header + "signature validation:"
                             + " provided=" + s3ctx.Request.Signature
-                            + " expected=" + result.Signature
-                            + " match=" + result.Signature.Equals(s3ctx.Request.Signature));
+                            + " expected=" + expectedSignature
+                            + " match=" + expectedSignature.Equals(s3ctx.Request.Signature));
                     }
 
-                    if (!result.Signature.Equals(s3ctx.Request.Signature))
+                    if (!expectedSignature.Equals(s3ctx.Request.Signature))
                     {
                         _Settings.Logger?.Invoke(_Header + "invalid v4 signature '" + s3ctx.Request.Signature + "'");
                         MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeMismatch);
                         throw new S3Exception(new Error(ErrorCode.SignatureDoesNotMatch));
                     }
+
+                    if (signsBodyHash) s3ctx.Request.VerifyPayloadHash(contentSha256);
                 }
                 else
                 {

@@ -29,7 +29,32 @@ namespace Test.Shared.Tests
                 new object[] { ErrorCode.ConditionalRequestConflict, 409, "The conditional request cannot succeed due to a conflicting operation against this resource." },
                 new object[] { ErrorCode.MalformedTrailerError, 400, "The request contained trailing data that was not well-formed or did not conform to our published schema." },
                 new object[] { ErrorCode.AccessControlListNotSupported, 400, "The bucket does not allow ACLs" },
-                new object[] { ErrorCode.NoSuchTagSet, 404, "The TagSet does not exist" }
+                new object[] { ErrorCode.NoSuchTagSet, 404, "The TagSet does not exist" },
+
+                // Default messages confirmed against Amazon S3 (us-west-1, 2026-12-13); 8.5.0 removed trailing periods and
+                // wording Amazon S3 does not send.
+                new object[] { ErrorCode.MalformedXML, 400, "The XML you provided was not well-formed or did not validate against our published schema" },
+                new object[] { ErrorCode.MalformedACLError, 400, "The XML you provided was not well-formed or did not validate against our published schema" },
+                new object[] { ErrorCode.AccessDenied, 403, "Access Denied" },
+                new object[] { ErrorCode.NoSuchBucket, 404, "The specified bucket does not exist" },
+                new object[] { ErrorCode.NoSuchKey, 404, "The specified key does not exist." },
+                new object[] { ErrorCode.NoSuchUpload, 404, "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or completed." },
+                new object[] { ErrorCode.NoSuchBucketPolicy, 404, "The bucket policy does not exist" },
+                new object[] { ErrorCode.MissingRequestBodyError, 400, "Request Body is empty" },
+                new object[] { ErrorCode.NotImplemented, 501, "A header you provided implies functionality that is not implemented" },
+                new object[] { ErrorCode.KeyTooLongError, 400, "Your key is too long" },
+                new object[] { ErrorCode.InvalidStorageClass, 400, "The storage class you specified is not valid" },
+                new object[] { ErrorCode.InvalidDigest, 400, "The Content-MD5 you specified was invalid." },
+                new object[] { ErrorCode.BadDigest, 400, "The Content-MD5 you specified did not match what we received." },
+                new object[] { ErrorCode.InvalidPartOrder, 400, "The list of parts was not in ascending order. Parts must be ordered by part number." },
+                new object[] { ErrorCode.EntityTooSmall, 400, "Your proposed upload is smaller than the minimum allowed size" },
+                new object[] { ErrorCode.MethodNotAllowed, 405, "The specified method is not allowed against this resource." },
+                new object[] { ErrorCode.PreconditionFailed, 412, "At least one of the pre-conditions you specified did not hold" },
+                new object[] { ErrorCode.InvalidRange, 416, "The requested range is not satisfiable" },
+                new object[] { ErrorCode.InvalidAccessKeyId, 403, "The AWS Access Key Id you provided does not exist in our records." },
+                new object[] { ErrorCode.SignatureDoesNotMatch, 403, "The request signature we calculated does not match the signature you provided. Check your key and signing method." },
+                new object[] { ErrorCode.RequestTimeTooSkewed, 403, "The difference between the request time and the current time is too large." },
+                new object[] { ErrorCode.XAmzContentSHA256Mismatch, 400, "The provided 'x-amz-content-sha256' header does not match what was computed." }
             };
 
             foreach (object[] c in codes)
@@ -47,6 +72,46 @@ namespace Test.Shared.Tests
                         AssertHelper.StringContains(r.Body, "<Code>" + code + "</Code>", "code");
                         AssertHelper.StringContains(r.Body, "<Message>" + message + "</Message>", "message");
                         AssertHelper.StringContains(r.Body, "<RequestId>", "request id");
+                    }
+                }, token).ConfigureAwait(false);
+            }
+
+            // An empty XML body is refused before it is parsed (8.5.0; before, it was 500 InternalError).  Amazon S3 answers
+            // MissingRequestBodyError for PutObjectTagging and DeleteObjects, and InvalidRequest for CompleteMultipartUpload
+            // (us-west-1, 2026-12-13).
+            foreach (string[] c in new[]
+            {
+                new[] { "PUT", "/test-bucket/key.txt?tagging", "MissingRequestBodyError", "Request Body is empty" },
+                new[] { "PUT", "/test-bucket?tagging", "MissingRequestBodyError", "Request Body is empty" },
+                new[] { "POST", "/test-bucket?delete", "MissingRequestBodyError", "Request Body is empty" },
+                new[] { "PUT", "/test-bucket?versioning", "MissingRequestBodyError", "Request Body is empty" },
+                new[] { "PUT", "/test-bucket?logging", "MissingRequestBodyError", "Request Body is empty" },
+                new[] { "PUT", "/test-bucket?website", "MissingRequestBodyError", "Request Body is empty" },
+                new[] { "PUT", "/test-bucket/key.txt?legal-hold", "MissingRequestBodyError", "Request Body is empty" },
+                new[] { "PUT", "/test-bucket/key.txt?retention", "MissingRequestBodyError", "Request Body is empty" },
+                new[] { "POST", "/test-bucket/key.txt?uploadId=abc", "InvalidRequest", "You must specify at least one part" }
+            })
+            {
+                string[] captured = c;
+                await runner.RunTestAsync(captured[0] + " " + captured[1] + " with an empty body is 400 " + captured[2] + ", not 500", async (ct) =>
+                {
+                    using (S3TestServer s = new S3TestServer())
+                    {
+                        int calls = 0;
+                        s.Server.Object.WriteTagging = (ctx, t) => { calls++; return Task.CompletedTask; };
+                        s.Server.Bucket.WriteTagging = (ctx, t) => { calls++; return Task.CompletedTask; };
+                        s.Server.Bucket.WriteVersioning = (ctx, v) => { calls++; return Task.CompletedTask; };
+                        s.Server.Bucket.WriteLogging = (ctx, l) => { calls++; return Task.CompletedTask; };
+                        s.Server.Bucket.WriteWebsite = (ctx, w) => { calls++; return Task.CompletedTask; };
+                        s.Server.Object.WriteLegalHold = (ctx, l) => { calls++; return Task.CompletedTask; };
+                        s.Server.Object.WriteRetention = (ctx, r) => { calls++; return Task.CompletedTask; };
+                        s.Server.Object.DeleteMultiple = (ctx, d) => { calls++; return Task.FromResult(new DeleteResult()); };
+                        s.Server.Object.CompleteMultipartUpload = (ctx, m) => { calls++; return Task.FromResult(new CompleteMultipartUploadResult()); };
+
+                        BucketLifecycleTests.Result r = await BucketLifecycleTests.SendAsync(s, captured[0], captured[1], "", ct).ConfigureAwait(false);
+                        AssertHelper.AreEqual(400, r.Status, "status: " + r.Body);
+                        AssertHelper.StringContains(r.Body, "<Code>" + captured[2] + "</Code><Message>" + captured[3] + "</Message>", "code and message");
+                        AssertHelper.AreEqual(0, calls, "callback not invoked");
                     }
                 }, token).ConfigureAwait(false);
             }
@@ -77,6 +142,7 @@ namespace Test.Shared.Tests
                 AssertHelper.AreEqual(last + 2, (int)ErrorCode.MalformedTrailerError, "MalformedTrailerError");
                 AssertHelper.AreEqual(last + 3, (int)ErrorCode.AccessControlListNotSupported, "AccessControlListNotSupported");
                 AssertHelper.AreEqual(last + 4, (int)ErrorCode.NoSuchTagSet, "NoSuchTagSet");
+                AssertHelper.AreEqual(last + 5, (int)ErrorCode.XAmzContentSHA256Mismatch, "XAmzContentSHA256Mismatch");
                 AssertHelper.AreEqual(0, (int)ErrorCode.AccessDenied, "first member unchanged");
                 await Task.CompletedTask.ConfigureAwait(false);
             }, token).ConfigureAwait(false);

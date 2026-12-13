@@ -70,7 +70,7 @@
                 switch (Code)
                 {
                     case ErrorCode.AccessDenied:
-                        return "Access denied.";
+                        return "Access Denied";
                     case ErrorCode.AccountProblem:
                         return "There is a problem with your AWS account that prevents the operation from completing successfully.";
                     case ErrorCode.AllAccessDisabled:
@@ -89,6 +89,8 @@
                         return "The bucket does not allow ACLs";
                     case ErrorCode.NoSuchTagSet:
                         return "The TagSet does not exist";
+                    case ErrorCode.XAmzContentSHA256Mismatch:
+                        return "The provided 'x-amz-content-sha256' header does not match what was computed.";
                     case ErrorCode.BadDigest:
                         return "The Content-MD5 you specified did not match what we received.";
                     case ErrorCode.BucketAlreadyExists:
@@ -118,7 +120,7 @@
                     case ErrorCode.InternalError:
                         return "We encountered an internal error. Please try again.";
                     case ErrorCode.InvalidAccessKeyId:
-                        return "The AWS access key ID you provided does not exist in our records.";
+                        return "The AWS Access Key Id you provided does not exist in our records.";
                     case ErrorCode.InvalidAddressingHeader:
                         return "You must specify the Anonymous role.";
                     case ErrorCode.InvalidArgument:
@@ -128,7 +130,7 @@
                     case ErrorCode.InvalidBucketState:
                         return "The request is not valid with the current state of the bucket.";
                     case ErrorCode.InvalidDigest:
-                        return "The Content-MD5 you specified is not valid.";
+                        return "The Content-MD5 you specified was invalid.";
                     case ErrorCode.InvalidEncryptionAlgorithmError:
                         return "The encryption request you specified is not valid. The valid value is AES256.";
                     case ErrorCode.InvalidLocationConstraint:
@@ -140,7 +142,7 @@
                     case ErrorCode.InvalidPart:
                         return "One or more of the specified parts could not be found.  The part may not have been uploaded, or the specified entity tag may not match the part's entity tag.";
                     case ErrorCode.InvalidPartOrder:
-                        return "The list of parts was not in ascending order. Parts list must be specified in order by part number.";
+                        return "The list of parts was not in ascending order. Parts must be ordered by part number.";
                     case ErrorCode.InvalidPayer:
                         return "All access to this object has been disabled.";
                     case ErrorCode.InvalidPolicyDocument:
@@ -154,7 +156,7 @@
                     case ErrorCode.InvalidSOAPRequest:
                         return "The SOAP request body is invalid.";
                     case ErrorCode.InvalidStorageClass:
-                        return "The storage class you specified is not valid.";
+                        return "The storage class you specified is not valid";
                     case ErrorCode.InvalidTargetBucketForLogging:
                         return "The target bucket for logging does not exist, is not owned by you, or does not have the appropriate grants for the log-delivery group.";
                     case ErrorCode.InvalidToken:
@@ -162,13 +164,13 @@
                     case ErrorCode.InvalidURI:
                         return "Couldn't parse the specified URI.";
                     case ErrorCode.KeyTooLongError:
-                        return "Your key is too long.";
+                        return "Your key is too long";
                     case ErrorCode.MalformedACLError:
                         return "The XML you provided was not well-formed or did not validate against our published schema";
                     case ErrorCode.MalformedPOSTRequest:
                         return "The body of your POST request is not well-formed multipart/form-data.";
                     case ErrorCode.MalformedXML:
-                        return "The XML you provided was not well-formed or did not validate against our published schema.";
+                        return "The XML you provided was not well-formed or did not validate against our published schema";
                     case ErrorCode.MaxMessageLengthExceeded:
                         return "Your request was too big.";
                     case ErrorCode.MaxPostPreDataLengthExceededError:
@@ -182,7 +184,7 @@
                     case ErrorCode.MissingContentLength:
                         return "You must provide the Content-Length HTTP header.";
                     case ErrorCode.MissingRequestBodyError:
-                        return "Request body is empty.";
+                        return "Request Body is empty";
                     case ErrorCode.MissingSecurityElement:
                         return "The SOAP 1.1 request is missing a security element.";
                     case ErrorCode.MissingSecurityHeader:
@@ -190,9 +192,9 @@
                     case ErrorCode.NoLoggingStatusForKey:
                         return "There is no such thing as a logging status subresource for a key.";
                     case ErrorCode.NoSuchBucket:
-                        return "The specified bucket does not exist.";
+                        return "The specified bucket does not exist";
                     case ErrorCode.NoSuchBucketPolicy:
-                        return "The specified bucket does not have a bucket policy.";
+                        return "The bucket policy does not exist";
                     case ErrorCode.NoSuchKey:
                         return "The specified key does not exist.";
                     case ErrorCode.NoSuchLifecycleConfiguration:
@@ -200,11 +202,11 @@
                     case ErrorCode.NoSuchTagSetError:
                         return "The TagSet does not exist.";
                     case ErrorCode.NoSuchUpload:
-                        return "The specified multipart upload does not exist. The upload ID might be invalid, or the multipart upload might have been aborted or completed.";
+                        return "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or completed.";
                     case ErrorCode.NoSuchVersion:
                         return "The version ID specified in the request does not match an existing version.";
                     case ErrorCode.NotImplemented:
-                        return "A header you provided implies functionality that is not implemented.";
+                        return "A header you provided implies functionality that is not implemented";
                     case ErrorCode.NotModified:
                         return "Not Modified";
                     case ErrorCode.InvalidPartNumber:
@@ -232,11 +234,11 @@
                     case ErrorCode.RequestTimeout:
                         return "Your socket connection to the server was not read from or written to within the timeout period.";
                     case ErrorCode.RequestTimeTooSkewed:
-                        return "The difference between the request time and the server's time is too large.";
+                        return "The difference between the request time and the current time is too large.";
                     case ErrorCode.RequestTorrentOfBucketError:
                         return "Requesting the torrent file of a bucket is not permitted.";
                     case ErrorCode.SignatureDoesNotMatch:
-                        return "The request signature we calculated does not match the signature you provided.";
+                        return "The request signature we calculated does not match the signature you provided. Check your key and signing method.";
                     case ErrorCode.ServiceUnavailable:
                         return "Reduce your request rate.";
                     case ErrorCode.SlowDown:
@@ -425,6 +427,20 @@
         public string ServerTime { get; set; } = null;
 
         /// <summary>
+        /// The x-amz-content-sha256 value the client sent, as Amazon S3 includes for XAmzContentSHA256Mismatch.  Omitted when
+        /// null or empty.
+        /// </summary>
+        [XmlElement(ElementName = "ClientComputedContentSHA256")]
+        public string ClientComputedContentSHA256 { get; set; } = null;
+
+        /// <summary>
+        /// The SHA-256 of the body as received (lowercase hexadecimal), as Amazon S3 includes for XAmzContentSHA256Mismatch.
+        /// Omitted when null or empty.
+        /// </summary>
+        [XmlElement(ElementName = "S3ComputedContentSHA256")]
+        public string S3ComputedContentSHA256 { get; set; } = null;
+
+        /// <summary>
         /// Unique identifier for the request.
         /// </summary>
         [XmlElement(ElementName = "RequestId")]
@@ -476,6 +492,8 @@
                         return 400;
                     case ErrorCode.NoSuchTagSet:
                         return 404;
+                    case ErrorCode.XAmzContentSHA256Mismatch:
+                        return 400;
                     case ErrorCode.BadDigest:
                         return 400;
                     case ErrorCode.BucketAlreadyExists:
@@ -911,6 +929,24 @@
         public bool ShouldSerializeServerTime()
         {
             return !String.IsNullOrEmpty(ServerTime);
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializeClientComputedContentSHA256()
+        {
+            return !String.IsNullOrEmpty(ClientComputedContentSHA256);
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializeS3ComputedContentSHA256()
+        {
+            return !String.IsNullOrEmpty(S3ComputedContentSHA256);
         }
 
         /// <summary>

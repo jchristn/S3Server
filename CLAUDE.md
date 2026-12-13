@@ -186,14 +186,14 @@ AWS Signature V4 validation can be enabled:
 
 1. Set `Settings.EnableSignatures = true`
 2. Implement `Service.GetSecretKey` callback that returns base64 secret key for access key
-3. Library validates signature using AWSSignatureGenerator package
+3. Library validates signature using AWSSignatureGenerator package. When x-amz-content-sha256 is present, the signature is computed over that literal value (`SignCanonicalRequest`), never over the body; a 64-hex value installs `PayloadHashStream` on `S3Request.Data` (`S3Request.VerifyPayloadHash`), which throws XAmzContentSHA256Mismatch at the end of the body. Other values outside Amazon S3's literal list are 400 InvalidArgument. Without the header, the body is buffered through `S3Request.DataAsBytes` (legacy)
 4. V4 is always supported, including the `UNSIGNED-PAYLOAD`, `STREAMING-AWS4-HMAC-SHA256-PAYLOAD`, and `STREAMING-UNSIGNED-PAYLOAD-TRAILER` payload hashes; V2 requires `EnableSignatureV2`. V2 subresource values (`response-*` overrides) are signed decoded, so S3Server recomputes the V2 signature over a decoded canonical resource (AWSSignatureGenerator keeps them encoded)
 5. POST upload policies are verified (SigV4 and V2) before PreRequestHandler-dependent steps, per the same ordering setting
 6. Chunk signature validation is NOT yet supported
 
 ## Notable Dependencies
 
-- **Watson** (7.2.x): HTTP server framework (HTTP/1.1, HTTP/2, HTTP/3)
+- **Watson** (8.0.x): HTTP server framework (HTTP/1.1, HTTP/2, HTTP/3)
 - **AWSSignatureGenerator** (1.1.0): AWS signature validation
 - **PrettyId** (2.0.1): Request ID generation
 - **System.Diagnostics.DiagnosticSource** (10.0.12, netstandard2.1 only): Meter/ActivitySource
@@ -261,11 +261,19 @@ Request/response bodies use XML serialization via SerializationHelper:
 
 ## Size Limits
 
-OperationLimitsSettings.MaxPutObjectSize controls maximum object size for PutObject. Exceeding this returns EntityTooLarge error (MaxSizeAllowed, and ProposedSize when the size is known). Multipart uploads are not subject to this limit on a per-part basis.
+OperationLimitsSettings.MaxPutObjectSize controls maximum object size for PutObject. Exceeding this returns EntityTooLarge error (MaxSizeAllowed, and ProposedSize when the size is known). Multipart uploads are not subject to this limit on a per-part basis. Default 128 MiB. UnreadBodyDrainMaxBytes/UnreadBodyDrainTimeoutMs bound how much of an unread body is discarded before a response (so clients see early refusals instead of a TCP reset).
 
 ## Chunked Transfer Encoding
 
 Two layers: HTTP `Transfer-Encoding: chunked` (`TransferChunked`, removed by `HttpChunkedRequestStream`, so `Data` is the entity body) and `aws-chunked` (`AwsChunked`, decoded by `AwsChunkReader` in `ReadChunk`, trailers into `Trailers`). `Chunked` is either. `ReadChunk()` returns the innermost layer's chunks until `IsFinal`. S3Context never disposes the request stream (Watson owns it); a body read to its end keeps the connection alive. Body failures surface through the internal `BodyError` (IncompleteBody, EntityTooLarge).
+
+## Recent Changes in v8.5.0
+
+- Signed payloads verified while streaming: `PayloadHashStream` wraps `S3Request.Data`; `DataAsBytes` (reads `Data` when verifying), `ReadChunk` (feeds `Observe`/`Complete` for HTTP chunks, reads `Data` in 64 KiB blocks for Content-Length bodies) check too. Failures go through `SetBodyError`; `InvokeCallbackAsync` rethrows `BodyError` after a callback returns (`ThrowIfBodyFailed`)
+- ErrorCode.XAmzContentSHA256Mismatch (appended), Error.ClientComputedContentSHA256/S3ComputedContentSHA256
+- Logging: `LogError` logs every answered error (500s with the exception); Watson `Events.ExceptionEncountered` is logged; error sends are wrapped in try/catch
+- Unread body drain: `S3Response.SendToClient*` calls `S3Request.DrainUnreadBodyAsync` once (OperationLimits.UnreadBodyDrainMaxBytes 64 MiB / UnreadBodyDrainTimeoutMs 5000), HTTP/1.1 only; Content-Length bodies read from Watson's bounded stream, chunked bodies through Watson's `ReadChunk` only while Watson's internal `IsRequestBodyComplete` (read by reflection) is false; `SendRawError` drains too; an echo of the request body skips it
+- Default error messages are Amazon S3's verified text (no trailing period on MalformedXML, NoSuchBucket, NotImplemented, and others); empty XML bodies are refused by `RequireXmlBody` (MissingRequestBodyError; CompleteMultipartUpload InvalidRequest)
 
 ## Recent Changes in v8.4.0
 

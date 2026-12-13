@@ -2,6 +2,44 @@
 
 ## Current Version
 
+v8.5.0 (2026-12-13)
+
+Three defects found by an application adopting 8.4.0, fixed across the library, tests, and documentation, with the new answers checked against Amazon S3 (us-west-1) on 2026-12-13. A minor release because the fixes add public API; nothing is removed. See "Changed" for behavior that moves to match Amazon S3.
+
+Added
+
+- `ErrorCode.XAmzContentSHA256Mismatch` (400, "The provided 'x-amz-content-sha256' header does not match what was computed."), appended so existing values keep their numbers
+- `Error.ClientComputedContentSHA256` and `Error.S3ComputedContentSHA256`, sent with `XAmzContentSHA256Mismatch` as Amazon S3 sends them (omitted when empty)
+- `OperationLimitsSettings.UnreadBodyDrainMaxBytes` (default 64 MiB) and `OperationLimitsSettings.UnreadBodyDrainTimeoutMs` (default 5000, at most 300000): how much of an unread HTTP/1.1 request body S3Server reads and discards before it sends a response; 0 disables
+
+Fixed
+
+- A Signature Version 4 request whose `x-amz-content-sha256` is a body hash was verified by reading the whole body into one byte array, so a body over 2 GiB (the .NET array limit) was answered `500 InternalError`, silently when no `Logger` was set. The signature is now checked over the `x-amz-content-sha256` value (the last line of the canonical request) without reading the body, and the body is verified as it streams: `S3Request.Data` hashes what the callback reads, and the read that reaches the end of the body throws `S3Exception` with `400 XAmzContentSHA256Mismatch` instead of returning 0, so the callback never sees a successful end of a body that does not match; a body shorter than its `Content-Length` throws `IncompleteBody`. `DataAsBytes`, `DataAsString` (and so every XML body S3Server parses), and `ReadChunk` perform the same check. A callback that catches the error and returns is still answered with it, and a callback exception thrown after a body failure is answered with the body's error, not `500`.
+- An empty body whose signed hash is not the empty body's is `400 XAmzContentSHA256Mismatch` before any callback
+- Every error S3Server answers is logged through `S3ServerSettings.Logger`: `answering <status> <code> for request <id> (<method> <path>)`, with the whole exception for each `500 InternalError` (from a callback, a hook, or S3Server). Exceptions while sending an error response, and exceptions the webserver catches outside the request handler (`ExceptionEncountered`), are logged too; before, an exception while sending an error escaped unlogged
+- Early refusals no longer reset the connection. When a response is sent before an HTTP/1.1 request's body was read (`EntityTooLarge` on the declared size, a refused signature, a POST over its policy's `content-length-range`, `RejectChunkedTransferEncoding`, a parse failure, or a hook or callback that answers without reading), the webserver closed the connection with unread bytes, the operating system sent a TCP reset, and clients still writing (.NET `HttpClient`, the AWS SDKs, curl) reported a reset instead of the error. S3Server now reads and discards the rest of the body first, up to `UnreadBodyDrainMaxBytes` or `UnreadBodyDrainTimeoutMs` (64 MiB or 5 seconds by default, the bound Switchboard 7.3.0 uses). A response that echoes the request body, HTTP/2 and HTTP/3 requests, and a chunked body the application read through `Http.Request` directly are not drained
+- Default messages Amazon S3 sends differently, confirmed against Amazon S3: `MalformedXML` "The XML you provided was not well-formed or did not validate against our published schema" (no period, as `MalformedACLError` already had it), `AccessDenied` "Access Denied", `NoSuchBucket` "The specified bucket does not exist", `NoSuchBucketPolicy` "The bucket policy does not exist", `MissingRequestBodyError` "Request Body is empty", `NotImplemented` "A header you provided implies functionality that is not implemented", `KeyTooLongError` "Your key is too long", `InvalidStorageClass` "The storage class you specified is not valid", `InvalidDigest` "The Content-MD5 you specified was invalid.", `InvalidPartOrder` "The list of parts was not in ascending order. Parts must be ordered by part number.", `NoSuchUpload` "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or completed.", `InvalidAccessKeyId` "The AWS Access Key Id you provided does not exist in our records.", `SignatureDoesNotMatch` "The request signature we calculated does not match the signature you provided. Check your key and signing method.", and `RequestTimeTooSkewed` "The difference between the request time and the current time is too large."
+- An empty XML body was `500 InternalError` for PutObjectTagging, PutBucketTagging, DeleteObjects, PutBucketVersioning, PutBucketLogging, PutBucketWebsite, PutObjectLegalHold, PutObjectRetention, SelectObjectContent, and CompleteMultipartUpload. It is now refused before the callback: `400 MissingRequestBodyError` "Request Body is empty" (Amazon S3's answer for PutObjectTagging and DeleteObjects), and for CompleteMultipartUpload `400 InvalidRequest` "You must specify at least one part" (Amazon S3's answer)
+- `S3Request.ReadChunk` on a body sent with `Content-Length` (no chunk layer) returns the body in blocks of up to 64 KiB, ending with an empty final chunk; before, it parsed the body as HTTP chunk framing
+- `S3Request.DataAsBytes` on a body larger than a byte array holds throws `InvalidOperationException` saying to read `Data` instead
+- The README's `MaxPutObjectSize` default is 128 MiB, as the code has it (it said 5 GB)
+
+Changed
+
+- `x-amz-content-sha256` values that are neither 64 hexadecimal digits nor one of `UNSIGNED-PAYLOAD`, `STREAMING-UNSIGNED-PAYLOAD-TRAILER`, `STREAMING-AWS4-HMAC-SHA256-PAYLOAD[-TRAILER]`, and `STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD[-TRAILER]` are `400 InvalidArgument` with Amazon S3's message, `ArgumentName` and `ArgumentValue`; before, they were hashed against the body and answered `403 SignatureDoesNotMatch`. Uppercase hexadecimal is accepted, as on Amazon S3
+- A body whose hash differs from `x-amz-content-sha256` is `400 XAmzContentSHA256Mismatch`, and the callback runs until it reads the end of the body; before, the body was hashed before the callback and the request answered `403 SignatureDoesNotMatch`. A callback that streams the body must read it to the end and must not commit what it stored until the final read returns (see `S3Request.Data` and the README)
+- The default messages listed under "Fixed"; an application that compares messages sees Amazon S3's text
+- `Logging.SignatureV4Validation` also logs the canonical request S3Server signed
+
+Not changed
+
+- A header-signed SigV4 request without `x-amz-content-sha256` is still signed over the body's hash, so its body is read into memory to verify the signature (and must be under 2 GiB). Amazon S3 requires the header; refusing it could break generic SigV4 signers
+- Payload hashes are verified only when `EnableSignatures` is true, as before
+
+Tests
+
+- Signed payloads through `Data`, `ReadChunk`, and `DataAsBytes`, with and without `Transfer-Encoding: chunked`: matching bodies, mismatches failing the final read, callbacks that catch or wrap the error, UploadPart, a tagging body, invalid and uppercase hashes, an empty body, and a signed body over 2 GiB streamed and verified. 500 and 4xx logging, with and without a Logger. Early refusals with a 16 MiB body, each 20 times on new connections: EntityTooLarge, SignatureDoesNotMatch, a POST over `content-length-range`, `RejectChunkedTransferEncoding`, an `AuthenticatedRequestHandler` refusal, and a raw client that writes its whole body before reading (all fail without the drain). The confirmed default messages and empty XML bodies. Compatibility scenarios, run against Amazon S3: `XAmzContentSHA256Mismatch` with both hashes and nothing stored, an empty body mismatch, invalid and uppercase hashes, MalformedXML and MissingRequestBodyError on tagging, AccessDenied and SignatureDoesNotMatch messages, and messages on the existing NoSuchKey, NoSuchUpload, MalformedXML, MalformedACLError, MethodNotAllowed, NotImplemented, PreconditionFailed, InvalidRange, and EntityTooSmall scenarios
+
 v8.4.0 (2026-12-12)
 
 Amazon S3 answers found by an application adopting 8.3.3. A minor release because the multipart checksum fixes add public API; nothing is removed. See "Changed" for behavior that moves to match Amazon S3.

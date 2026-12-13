@@ -43,12 +43,59 @@
             }
         }
 
+        /// <summary>
+        /// Most bytes of an unread request body S3Server reads and discards before it sends a response.  When S3Server, a
+        /// hook, or a callback answers an HTTP/1.1 request before its body was read (an early refusal, such as
+        /// EntityTooLarge on a PutObject's Content-Length, a refused signature, or a POST upload over its policy's
+        /// content-length-range), the webserver closes the connection after the response.  Closing a socket that still
+        /// holds unread bytes makes the operating system send a TCP reset, and a client still writing its body (.NET
+        /// HttpClient, the AWS SDKs, curl) then reports a connection reset instead of the S3 error.  Reading the rest of
+        /// the body first lets the client finish writing and read the response.  The body is discarded, never buffered.
+        /// Reading stops at this many bytes or after UnreadBodyDrainTimeoutMs, whichever comes first; a client whose body
+        /// is larger still may see a reset.  HTTP/2 and HTTP/3 requests are not drained (the webserver resets only the
+        /// request's stream).  A body read through Http.Request directly (not S3Request) is not tracked.
+        /// Default is 67108864 (64 MiB).  Minimum 0; 0 disables draining.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when set below 0.</exception>
+        public long UnreadBodyDrainMaxBytes
+        {
+            get
+            {
+                return _UnreadBodyDrainMaxBytes;
+            }
+            set
+            {
+                if (value < 0) throw new ArgumentOutOfRangeException(nameof(UnreadBodyDrainMaxBytes));
+                _UnreadBodyDrainMaxBytes = value;
+            }
+        }
+
+        /// <summary>
+        /// Longest time, in milliseconds, S3Server spends reading and discarding an unread request body before it sends a
+        /// response (see UnreadBodyDrainMaxBytes).  Default is 5000.  Minimum 0; 0 disables draining.  Maximum 300000.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when set below 0 or above 300000.</exception>
+        public int UnreadBodyDrainTimeoutMs
+        {
+            get
+            {
+                return _UnreadBodyDrainTimeoutMs;
+            }
+            set
+            {
+                if (value < 0 || value > 300000) throw new ArgumentOutOfRangeException(nameof(UnreadBodyDrainTimeoutMs));
+                _UnreadBodyDrainTimeoutMs = value;
+            }
+        }
+
         #endregion
 
         #region Private-Members
 
         private long _MaxPutObjectSize = (1024 * 1024 * 128); // 128MB
         private long _MaxPostFormFieldsSize = 20480;
+        private long _UnreadBodyDrainMaxBytes = 64L * 1024 * 1024;
+        private int _UnreadBodyDrainTimeoutMs = 5000;
 
         #endregion
 

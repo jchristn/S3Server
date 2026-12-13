@@ -22,6 +22,18 @@ namespace Test.Shared.Compatibility
 
         private const string _S3Namespace = "http://s3.amazonaws.com/doc/2006-03-01/";
         private const string _Ten = "0123456789";
+
+        // Default messages as Amazon S3 sends them (us-west-1, 2026-12-13).
+        private const string _MsgInvalidRange = "The requested range is not satisfiable";
+        private const string _MsgPreconditionFailed = "At least one of the pre-conditions you specified did not hold";
+        private const string _MsgNoSuchKey = "The specified key does not exist.";
+        private const string _MsgNoSuchUpload = "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or completed.";
+        private const string _MsgMalformedXml = "The XML you provided was not well-formed or did not validate against our published schema";
+        private const string _MsgMethodNotAllowed = "The specified method is not allowed against this resource.";
+        private const string _MsgNotImplemented = "A header you provided implies functionality that is not implemented";
+        private const string _MsgEntityTooSmall = "Your proposed upload is smaller than the minimum allowed size";
+        private const string _MsgMismatch = "The provided 'x-amz-content-sha256' header does not match what was computed.";
+        private const string _MsgInvalidPayloadHash = "x-amz-content-sha256 must be UNSIGNED-PAYLOAD, STREAMING-UNSIGNED-PAYLOAD-TRAILER, STREAMING-AWS4-HMAC-SHA256-PAYLOAD, STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER, STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD, STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD-TRAILER or a valid sha256 value.";
         private static readonly Regex _S3Timestamp = new Regex(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$", RegexOptions.Compiled);
 
         private static readonly string[] _ListKeys = new[] { "list/a.txt", "list/b.txt", "list/sub/c.txt", "list/sub/d.txt", "list/z.txt" };
@@ -72,6 +84,7 @@ namespace Test.Shared.Compatibility
                 await ChunkedBodies(runner, target, token).ConfigureAwait(false);
                 await PostUploads(runner, target, token).ConfigureAwait(false);
                 await Authentication(runner, target, token).ConfigureAwait(false);
+                await PayloadHashesAndMessages(runner, target, token).ConfigureAwait(false);
             }
             finally
             {
@@ -120,6 +133,7 @@ namespace Test.Shared.Compatibility
                 {
                     CompatResponse r = await Get(t, t.Key("ten.txt"), ct, "Range", captured).ConfigureAwait(false);
                     ExpectError(r, 416, "InvalidRange");
+                    AssertHelper.AreEqual(_MsgInvalidRange, r.Element("Message"), "message");
                     AssertHelper.AreEqual(captured, r.Element("RangeRequested"), "RangeRequested");
                     AssertHelper.AreEqual("10", r.Element("ActualObjectSize"), "ActualObjectSize");
                 }, token).ConfigureAwait(false);
@@ -137,6 +151,7 @@ namespace Test.Shared.Compatibility
             {
                 CompatResponse r = await Get(t, t.Key("empty.txt"), ct, "Range", "bytes=0-0").ConfigureAwait(false);
                 ExpectError(r, 416, "InvalidRange");
+                AssertHelper.AreEqual(_MsgInvalidRange, r.Element("Message"), "message");
                 AssertHelper.AreEqual("0", r.Element("ActualObjectSize"), "ActualObjectSize");
             }, token).ConfigureAwait(false);
 
@@ -364,6 +379,7 @@ namespace Test.Shared.Compatibility
             {
                 CompatResponse r = await Get(t, t.Key("ten.txt"), ct, "If-Match", "\"nope\"").ConfigureAwait(false);
                 ExpectError(r, 412, "PreconditionFailed");
+                AssertHelper.AreEqual(_MsgPreconditionFailed, r.Element("Message"), "message");
                 AssertHelper.AreEqual("If-Match", r.Element("Condition"), "Condition");
             }, token).ConfigureAwait(false);
 
@@ -432,6 +448,7 @@ namespace Test.Shared.Compatibility
             {
                 CompatResponse r = await Send(t, HttpMethod.Put, t.Key("copy4.txt"), ct, "x-amz-copy-source", t.Bucket + "/" + SigV4Signer.UriEncode(t.Key("missing.txt"), true)).ConfigureAwait(false);
                 ExpectError(r, 404, "NoSuchKey");
+                AssertHelper.AreEqual(_MsgNoSuchKey, r.Element("Message"), "message");
             }, token).ConfigureAwait(false);
 
             await runner.RunTestAsync("CopyObject with a failed x-amz-copy-source-if-match returns 412", async (ct) =>
@@ -474,6 +491,7 @@ namespace Test.Shared.Compatibility
 
                 r = await t.SendAsync(HttpMethod.Get, key, CompatTarget.Query("uploadId", uploadId), token: ct).ConfigureAwait(false);
                 ExpectError(r, 404, "NoSuchUpload");
+                AssertHelper.AreEqual(_MsgNoSuchUpload, r.Element("Message"), "message");
                 AssertHelper.AreEqual(uploadId, r.Element("UploadId"), "UploadId detail");
             }, token).ConfigureAwait(false);
 
@@ -559,6 +577,7 @@ namespace Test.Shared.Compatibility
             {
                 CompatResponse r = await t.SendAsync(HttpMethod.Get, t.Key("ten.txt"), CompatTarget.Query("uploadId", "bogus"), token: ct).ConfigureAwait(false);
                 ExpectError(r, 404, "NoSuchUpload");
+                AssertHelper.AreEqual(_MsgNoSuchUpload, r.Element("Message"), "message");
                 AssertHelper.AreEqual("bogus", r.Element("UploadId"), "UploadId detail");
             }, token).ConfigureAwait(false);
         }
@@ -605,6 +624,7 @@ namespace Test.Shared.Compatibility
             {
                 CompatResponse r = await t.SendAsync(HttpMethod.Put, t.Key("ten.txt"), CompatTarget.Query("acl", null), body: System.Text.Encoding.UTF8.GetBytes("<not-xml"), token: ct).ConfigureAwait(false);
                 ExpectError(r, 400, "MalformedACLError");
+                AssertHelper.AreEqual(_MsgMalformedXml, r.Element("Message"), "message");
             }, token).ConfigureAwait(false);
 
             await runner.RunTestAsync("GetObjectAcl and GetObjectTagging return namespaced documents", async (ct) =>
@@ -628,6 +648,7 @@ namespace Test.Shared.Compatibility
             {
                 CompatResponse r = await Get(t, t.Key("missing.txt"), ct).ConfigureAwait(false);
                 ExpectError(r, 404, "NoSuchKey");
+                AssertHelper.AreEqual(_MsgNoSuchKey, r.Element("Message"), "message");
                 AssertHelper.AreEqual("", r.Xml.Root.Name.NamespaceName, "error namespace");
                 AssertHelper.AreEqual(t.Key("missing.txt"), r.Element("Key"), "Key");
                 AssertHelper.IsNotNull(r.Element("RequestId"), "RequestId");
@@ -667,6 +688,7 @@ namespace Test.Shared.Compatibility
                 CompatResponse r = await t.SendAsync(HttpMethod.Put, null, CompatTarget.Query("versioning", null), Headers("Content-Type", "application/xml"),
                     System.Text.Encoding.UTF8.GetBytes("<VersioningConfiguration xmlns=\"" + _S3Namespace + "\"><Status>Disabled</Status></VersioningConfiguration>"), ct).ConfigureAwait(false);
                 ExpectError(r, 400, "MalformedXML");
+                AssertHelper.AreEqual(_MsgMalformedXml, r.Element("Message"), "message");
             }, token).ConfigureAwait(false);
         }
 
@@ -719,6 +741,7 @@ namespace Test.Shared.Compatibility
             {
                 CompatResponse r = await t.SendAsync(HttpMethod.Get, null, CompatTarget.Query("delete", null), token: ct).ConfigureAwait(false);
                 ExpectError(r, 405, "MethodNotAllowed");
+                AssertHelper.AreEqual(_MsgMethodNotAllowed, r.Element("Message"), "message");
                 AssertHelper.AreEqual("The specified method is not allowed against this resource.", r.Element("Message"), "message");
                 AssertHelper.AreEqual("GET", r.Element("Method"), "Method");
                 AssertHelper.AreEqual("MULTI_OBJECT_DELETE", r.Element("ResourceType"), "ResourceType");
@@ -728,6 +751,7 @@ namespace Test.Shared.Compatibility
             {
                 CompatResponse r = await t.SendAsync(HttpMethod.Get, t.Key("ten.txt"), CompatTarget.Query("restore", null), token: ct).ConfigureAwait(false);
                 ExpectError(r, 405, "MethodNotAllowed");
+                AssertHelper.AreEqual(_MsgMethodNotAllowed, r.Element("Message"), "message");
                 AssertHelper.AreEqual("RESTORE", r.Element("ResourceType"), "ResourceType");
             }, token).ConfigureAwait(false);
 
@@ -820,6 +844,7 @@ namespace Test.Shared.Compatibility
                 string key = t.Key("te-plain.txt");
                 CompatResponse r = await t.SendChunkedAsync(HttpMethod.Put, key, null, System.Text.Encoding.ASCII.GetBytes("plain"), "UNSIGNED-PAYLOAD", ct).ConfigureAwait(false);
                 ExpectError(r, 501, "NotImplemented");
+                AssertHelper.AreEqual(_MsgNotImplemented, r.Element("Message"), "message");
                 AssertHelper.AreEqual("A header you provided implies functionality that is not implemented", r.Element("Message"), "message");
                 AssertHelper.AreEqual("Transfer-Encoding", r.Element("Header"), "Header");
 
@@ -903,6 +928,88 @@ namespace Test.Shared.Compatibility
                 ExpectError(r, 404, "NoSuchLifecycleConfiguration");
                 AssertHelper.AreEqual(t.Bucket, r.Element("BucketName"), "BucketName");
             }, token).ConfigureAwait(false);
+        }
+
+        private static async Task PayloadHashesAndMessages(TestRunner runner, CompatTarget t, CancellationToken token)
+        {
+            await runner.RunTestAsync("PUT whose x-amz-content-sha256 is another body's hash is 400 XAmzContentSHA256Mismatch and stores nothing", async (ct) =>
+            {
+                string key = t.Key("hash/mismatch.txt");
+                string claimed = Sha256Hex("world");
+                CompatResponse r = await t.SendWithPayloadHashAsync(HttpMethod.Put, key, System.Text.Encoding.UTF8.GetBytes("hello"), claimed, ct).ConfigureAwait(false);
+                ExpectError(r, 400, "XAmzContentSHA256Mismatch");
+                AssertHelper.AreEqual(_MsgMismatch, r.Element("Message"), "message");
+                AssertHelper.AreEqual(claimed, r.Element("ClientComputedContentSHA256"), "ClientComputedContentSHA256");
+                AssertHelper.AreEqual(Sha256Hex("hello"), r.Element("S3ComputedContentSHA256"), "S3ComputedContentSHA256");
+
+                CompatResponse get = await Get(t, key, ct).ConfigureAwait(false);
+                ExpectError(get, 404, "NoSuchKey");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("PUT with an empty body and another body's x-amz-content-sha256 is 400 XAmzContentSHA256Mismatch", async (ct) =>
+            {
+                string claimed = Sha256Hex("x");
+                CompatResponse r = await t.SendWithPayloadHashAsync(HttpMethod.Put, t.Key("hash/empty.txt"), Array.Empty<byte>(), claimed, ct).ConfigureAwait(false);
+                ExpectError(r, 400, "XAmzContentSHA256Mismatch");
+                AssertHelper.AreEqual(claimed, r.Element("ClientComputedContentSHA256"), "ClientComputedContentSHA256");
+                AssertHelper.AreEqual(Sha256Hex(""), r.Element("S3ComputedContentSHA256"), "S3ComputedContentSHA256");
+            }, token).ConfigureAwait(false);
+
+            foreach (string value in new[] { "abc", new string('z', 64) })
+            {
+                string captured = value;
+                await runner.RunTestAsync("PUT with x-amz-content-sha256 '" + (captured.Length > 8 ? captured.Substring(0, 8) + "..." : captured) + "' is 400 InvalidArgument", async (ct) =>
+                {
+                    CompatResponse r = await t.SendWithPayloadHashAsync(HttpMethod.Put, t.Key("hash/invalid.txt"), System.Text.Encoding.UTF8.GetBytes("hello"), captured, ct).ConfigureAwait(false);
+                    ExpectError(r, 400, "InvalidArgument", "x-amz-content-sha256", captured);
+                    AssertHelper.AreEqual(_MsgInvalidPayloadHash, r.Element("Message"), "message");
+                }, token).ConfigureAwait(false);
+            }
+
+            await runner.RunTestAsync("PUT with an uppercase x-amz-content-sha256 is accepted", async (ct) =>
+            {
+                string key = t.Key("hash/upper.txt");
+                CompatResponse r = await t.SendWithPayloadHashAsync(HttpMethod.Put, key, System.Text.Encoding.UTF8.GetBytes("hello"), Sha256Hex("hello").ToUpperInvariant(), ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(200, r.StatusCode, "status (" + r + ")");
+                CompatResponse get = await Get(t, key, ct).ConfigureAwait(false);
+                AssertHelper.AreEqual("hello", get.Text, "body");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("PutObjectTagging with XML that is not well-formed is 400 MalformedXML with no trailing period", async (ct) =>
+            {
+                CompatResponse r = await t.SendAsync(HttpMethod.Put, t.Key("ten.txt"), CompatTarget.Query("tagging", null), body: System.Text.Encoding.UTF8.GetBytes("<Tagging><TagSet>"), token: ct).ConfigureAwait(false);
+                ExpectError(r, 400, "MalformedXML");
+                AssertHelper.AreEqual(_MsgMalformedXml, r.Element("Message"), "message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("PutObjectTagging with an empty body is 400 MissingRequestBodyError, Request Body is empty", async (ct) =>
+            {
+                CompatResponse r = await t.SendAsync(HttpMethod.Put, t.Key("ten.txt"), CompatTarget.Query("tagging", null), body: Array.Empty<byte>(), token: ct).ConfigureAwait(false);
+                ExpectError(r, 400, "MissingRequestBodyError");
+                AssertHelper.AreEqual("Request Body is empty", r.Element("Message"), "message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("An anonymous GET is 403 AccessDenied, Access Denied", async (ct) =>
+            {
+                CompatResponse r = await t.SendAnonymousAsync(HttpMethod.Get, t.Key("ten.txt"), ct).ConfigureAwait(false);
+                ExpectError(r, 403, "AccessDenied");
+                AssertHelper.AreEqual("Access Denied", r.Element("Message"), "message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("A GET signed with the wrong secret key is 403 SignatureDoesNotMatch with Amazon S3's message", async (ct) =>
+            {
+                using (CompatTarget wrong = t.WithSecretKey("wrongwrongwrongwrongwrongwrongwrongwrong"))
+                {
+                    CompatResponse r = await wrong.SendAsync(HttpMethod.Get, t.Key("ten.txt"), token: ct).ConfigureAwait(false);
+                    ExpectError(r, 403, "SignatureDoesNotMatch");
+                    AssertHelper.AreEqual("The request signature we calculated does not match the signature you provided. Check your key and signing method.", r.Element("Message"), "message");
+                }
+            }, token).ConfigureAwait(false);
+        }
+
+        private static string Sha256Hex(string value)
+        {
+            return Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
         }
 
         private static async Task PostUploads(TestRunner runner, CompatTarget t, CancellationToken token)
@@ -1000,6 +1107,7 @@ namespace Test.Shared.Compatibility
                 CompatResponse r = await t.PostFormAsync(CompatTarget.Query("key", t.Key("post/too-small.txt")), "f.txt", new byte[2], true, ct,
                     extraConditions: new[] { "[\"content-length-range\", 5, 10]" }).ConfigureAwait(false);
                 ExpectError(r, 400, "EntityTooSmall");
+                AssertHelper.AreEqual(_MsgEntityTooSmall, r.Element("Message"), "message");
                 AssertHelper.AreEqual("Your proposed upload is smaller than the minimum allowed size", r.Element("Message"), "message");
                 AssertHelper.AreEqual("2", r.Element("ProposedSize"), "ProposedSize");
                 AssertHelper.AreEqual("5", r.Element("MinSizeAllowed"), "MinSizeAllowed");

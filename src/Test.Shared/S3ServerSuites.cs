@@ -71,7 +71,8 @@
                     new RunnerSuiteSource("BucketLifecycle", "Bucket lifecycle configuration", BucketLifecycleTests.RunAllAsync),
                     new RunnerSuiteSource("ErrorCodes", "Error codes and custom errors", ErrorCodeTests.RunAllAsync),
                     new RunnerSuiteSource("AclAndOwnershipBodies", "ACL, ownership, and lifecycle bodies", AclAndOwnershipBodyTests.RunAllAsync),
-                    new RunnerSuiteSource("AmazonParity", "Versioning, ACL grantees, multipart checksums, and size limits", AmazonParityTests.RunAllAsync)));
+                    new RunnerSuiteSource("AmazonParity", "Versioning, ACL grantees, multipart checksums, and size limits", AmazonParityTests.RunAllAsync),
+                    new RunnerSuiteSource("UnreadBodyDrain", "Early refusals with unread bodies", UnreadBodyDrainTests.RunAllAsync)));
         }
 
         /// <summary>
@@ -90,7 +91,8 @@
                     new RunnerSuiteSource("CanonicalSignatureFixtures", "Canonical signature fixtures", CanonicalSignatureFixtureTests.RunAllAsync),
                     new RunnerSuiteSource("SignatureV4", "Signature V4", SignatureValidationTests.RunAllAsync, true),
                     new RunnerSuiteSource("SignatureV2", "Signature V2", SignatureV2ValidationTests.RunAllAsync, true, true),
-                    new RunnerSuiteSource("RequestPipeline", "Request pipeline", RequestPipelineTests.RunAllAsync, true)));
+                    new RunnerSuiteSource("RequestPipeline", "Request pipeline", RequestPipelineTests.RunAllAsync, true),
+                    new RunnerSuiteSource("PayloadVerification", "Signed payload verification and error logging", PayloadVerificationTests.RunAllAsync, true)));
         }
 
         /// <summary>
