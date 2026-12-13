@@ -151,6 +151,51 @@ namespace Test.Shared.Tests
                 }
             }, token).ConfigureAwait(false);
 
+            foreach (string[] c in new[]
+            {
+                new[] { "C:\\fakepath\\report.txt", "report.txt" },
+                new[] { "docs/2026/report.txt", "report.txt" },
+                new[] { "..\\up/mixed\\name.bin", "name.bin" },
+                new[] { "plain.txt", "plain.txt" }
+            })
+            {
+                string sent = c[0];
+                string expected = c[1];
+                await runner.RunTestAsync("POST filename \"" + sent + "\" is kept as sent, and ${filename} is its base name \"" + expected + "\"", async (ct) =>
+                {
+                    using (PostServer s = new PostServer())
+                    {
+                        Form form = new Form().Field("key", "uploads/${filename}").File("file", sent, "text/plain", new byte[] { 1 });
+                        PostResult r = await s.PostAsync(form, ct).ConfigureAwait(false);
+                        AssertHelper.AreEqual(204, r.Status, "status");
+                        AssertHelper.AreEqual(sent, s.FileName, "PostFileName keeps backslashes (browsers do not escape them)");
+                        AssertHelper.AreEqual(expected, s.FileBaseName, "PostFileBaseName");
+                        AssertHelper.AreEqual("uploads/" + expected, s.Key, "Key");
+                    }
+                }, token).ConfigureAwait(false);
+            }
+
+            await runner.RunTestAsync("POST ${filename} is replaced in every field (PostFieldsResolved and the redirect); PostFields keeps the values as sent", async (ct) =>
+            {
+                using (PostServer s = new PostServer())
+                {
+                    Form form = new Form()
+                        .Field("key", "in/${filename}")
+                        .Field("Content-Disposition", "attachment; filename=\"${filename}\"")
+                        .Field("x-amz-meta-source", "upload of ${filename}")
+                        .Field("success_action_redirect", "https://example.com/done?file=${filename}")
+                        .File("file", "C:\\fakepath\\a.txt", "text/plain", new byte[] { 1 });
+                    PostResult r = await s.PostAsync(form, ct).ConfigureAwait(false);
+
+                    AssertHelper.AreEqual(303, r.Status, "status");
+                    AssertHelper.StringContains(r.Header("Location"), "https://example.com/done?file=a.txt&bucket=test-bucket&key=in%2Fa.txt", "redirect resolved");
+                    AssertHelper.AreEqual("attachment; filename=\"a.txt\"", s.Resolved["Content-Disposition"], "Content-Disposition");
+                    AssertHelper.AreEqual("upload of a.txt", s.Resolved["x-amz-meta-source"], "metadata");
+                    AssertHelper.AreEqual("in/a.txt", s.Resolved["key"], "key");
+                    AssertHelper.AreEqual("upload of ${filename}", s.Fields["x-amz-meta-source"], "PostFields as sent");
+                }
+            }, token).ConfigureAwait(false);
+
             await runner.RunTestAsync("POST fields after the file part are ignored, and file bytes that resemble a boundary are kept", async (ct) =>
             {
                 using (PostServer s = new PostServer())
@@ -332,6 +377,34 @@ namespace Test.Shared.Tests
                 }
             }, token).ConfigureAwait(false);
 
+            foreach (string[] c in new[]
+            {
+                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s4/aws4_request", "20261212T000000Z", "incorrect service \"s4\"" },
+                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s3/aws4_reqest", "20261212T000000Z", "incorrect terminal \"aws4_reqest\"" },
+                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us_west!1/s3/aws4_request", "20261212T000000Z", "the region \"us_west!1\" is not a valid region name" },
+                new[] { "AKIAIOSFODNN7EXAMPLE/2026-12-12/us-west-1/s3/aws4_request", "20261212T000000Z", "incorrect date format" },
+                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s3/aws4_request", "20261213T000000Z", "Invalid credential date \"20261212\". This date is not the same as x-amz-date: \"20261213\"." },
+                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s3/aws4_request", "2026-12-12", "x-amz-date must be in the ISO8601 Long Format" },
+                new[] { "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s3/aws4_request", null, "x-amz-date is required" }
+            })
+            {
+                string credential = c[0];
+                string date = c[1];
+                string message = c[2];
+                await runner.RunTestAsync("POST SigV4 form with " + (date == null ? "no x-amz-date" : credential + " and x-amz-date " + date) + " is 400 AuthorizationQueryParametersError", async (ct) =>
+                {
+                    using (PostServer s = new PostServer(enableSignatures: true))
+                    {
+                        string policy = Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": []}");
+                        PostResult r = await s.PostAsync(V4Form(policy, null, credential, date ?? ""), ct).ConfigureAwait(false);
+                        AssertHelper.AreEqual(400, r.Status, "status: " + r.Body);
+                        AssertHelper.StringContains(r.Body, "<Code>AuthorizationQueryParametersError</Code>", "code");
+                        AssertHelper.StringContains(System.Net.WebUtility.HtmlDecode(r.Body), message, "message");
+                        AssertHelper.IsFalse(s.Called, "callback not invoked");
+                    }
+                }, token).ConfigureAwait(false);
+            }
+
             await runner.RunTestAsync("POST form from boto3 generate_presigned_post (SigV2) is verified with EnableSignatureV2", async (ct) =>
             {
                 using (PostServer s = new PostServer(enableSignatures: true, enableSignatureV2: true))
@@ -413,7 +486,9 @@ namespace Test.Shared.Tests
             {
                 new[] { "%%%not base64", "Invalid Policy: invalid Base64 encoding." },
                 new[] { Policy("not json"), "Invalid Policy: Invalid JSON." },
-                new[] { Policy("{\"conditions\": []}"), "Invalid Policy: Policy missing expiration." }
+                new[] { Policy("{\"conditions\": []}"), "Invalid Policy: Policy missing expiration." },
+                new[] { Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [[\"not-eq\", \"$key\", \"k\"]]}"), "Invalid Policy: Invalid Condition: unknown operation 'not-eq'." },
+                new[] { Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [{}]}"), "Invalid Policy: Invalid Simple-Condition: the condition object is empty." }
             })
             {
                 string policy = c[0];
@@ -471,6 +546,80 @@ namespace Test.Shared.Tests
                 await Task.CompletedTask.ConfigureAwait(false);
             }, token).ConfigureAwait(false);
 
+            await runner.RunTestAsync("PostPolicy: each property of an object condition is its own eq condition", async (ct) =>
+            {
+                PostPolicy policy = PostPolicy.Parse(Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [{\"acl\": \"private\", \"$bucket\": \"b\", \"key\": \"k\"}]}"));
+                AssertHelper.AreEqual(3, policy.Conditions.Count, "conditions");
+                AssertHelper.AreEqual("eq|acl|private,eq|bucket|b,eq|key|k",
+                    String.Join(",", policy.Conditions.Select(x => x.Operator + "|" + x.Field + "|" + x.Value)), "conditions");
+                AssertHelper.IsNull(policy.Evaluate(Fields("acl", "private", "key", "k"), "b"), "all satisfied");
+                Error e = policy.Evaluate(Fields("acl", "private", "key", "k"), "other");
+                AssertHelper.AreEqual("Invalid according to Policy: Policy Condition failed: [\"eq\", \"$bucket\", \"b\"]", e?.Message, "the second property is checked");
+                AssertHelper.IsNotNull(policy.Evaluate(Fields("acl", "private", "key", "x"), "b"), "the third property is checked");
+                await Task.CompletedTask.ConfigureAwait(false);
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("PostPolicy.Parse refuses an unknown condition operator with InvalidPolicyDocument", async (ct) =>
+            {
+                bool threw = false;
+                try { PostPolicy.Parse(Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [[\"ends-with\", \"$key\", \".txt\"]]}")); }
+                catch (S3Exception e) { threw = e.Error.Code == ErrorCode.InvalidPolicyDocument; }
+                AssertHelper.IsTrue(threw, "InvalidPolicyDocument");
+                await Task.CompletedTask.ConfigureAwait(false);
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("PostPolicyCondition.ToString escapes quotes, backslashes, and control characters", async (ct) =>
+            {
+                PostPolicyCondition c = new PostPolicyCondition { Operator = "eq", Field = "x-amz-meta-q", Value = "say \"hi\" C:\\dir\n" };
+                AssertHelper.AreEqual("[\"eq\", \"$x-amz-meta-q\", \"say \\\"hi\\\" C:\\\\dir\\u000a\"]", c.ToString(), "escaped");
+                PostPolicy policy = PostPolicy.Parse(Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [[\"eq\", \"$key\", \"a\\\"b\"]]}"));
+                Error e = policy.Evaluate(Fields("key", "other"), "b");
+                AssertHelper.AreEqual("Invalid according to Policy: Policy Condition failed: [\"eq\", \"$key\", \"a\\\"b\"]", e.Message, "message quotes the value as JSON");
+                await Task.CompletedTask.ConfigureAwait(false);
+            }, token).ConfigureAwait(false);
+
+            foreach (object[] c in new object[][]
+            {
+                new object[] { 20, 400, "EntityTooLarge", "<MaxSizeAllowed>10</MaxSizeAllowed>" },
+                new object[] { 2, 400, "EntityTooSmall", "<ProposedSize>2</ProposedSize><MinSizeAllowed>5</MinSizeAllowed>" },
+                new object[] { 0, 400, "EntityTooSmall", "<ProposedSize>0</ProposedSize><MinSizeAllowed>5</MinSizeAllowed>" },
+                new object[] { 7, 204, null, null }
+            })
+            {
+                int size = (int)c[0];
+                int status = (int)c[1];
+                string code = (string)c[2];
+                string detail = (string)c[3];
+                await runner.RunTestAsync("POST with content-length-range 5 to 10 and a " + size + "-byte file is " + status + (code != null ? " " + code : "") + ", enforced while the file streams", async (ct) =>
+                {
+                    using (PostServer s = new PostServer())
+                    {
+                        string policy = Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [[\"content-length-range\", 5, 10]]}");
+                        Form form = new Form().Field("key", "sized.bin").Field("policy", policy).File("file", "f.bin", null, new byte[size]);
+                        PostResult r = await s.PostAsync(form, ct).ConfigureAwait(false);
+                        AssertHelper.AreEqual(status, r.Status, "status: " + r.Body);
+                        if (code != null)
+                        {
+                            AssertHelper.StringContains(r.Body, "<Code>" + code + "</Code>", "code");
+                            AssertHelper.StringContains(r.Body, detail, "sizes");
+                        }
+                    }
+                }, token).ConfigureAwait(false);
+            }
+
+            await runner.RunTestAsync("POST signed policy content-length-range is enforced while the file streams", async (ct) =>
+            {
+                using (PostServer s = new PostServer(enableSignatures: true))
+                {
+                    string policy = Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [[\"content-length-range\", 0, 3], [\"content-length-range\", 1, 100]]}");
+                    Form form = V4Form(policy, null, null, null, new byte[4]);
+                    PostResult r = await s.PostAsync(form, ct).ConfigureAwait(false);
+                    AssertHelper.AreEqual(400, r.Status, "status: " + r.Body);
+                    AssertHelper.StringContains(r.Body, "<Code>EntityTooLarge</Code>", "the tightest maximum applies");
+                    AssertHelper.StringContains(r.Body, "<MaxSizeAllowed>3</MaxSizeAllowed>", "maximum");
+                }
+            }, token).ConfigureAwait(false);
+
             #endregion
         }
 
@@ -503,7 +652,7 @@ namespace Test.Shared.Tests
         /// <summary>
         /// A SigV4-signed form for the test server's credentials; secretOverride signs with another secret.
         /// </summary>
-        private static Form V4Form(string policy, string secretOverride)
+        private static Form V4Form(string policy, string secretOverride, string credential = null, string amzDate = null, byte[] file = null)
         {
             string secret = secretOverride ?? "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
             byte[] key = Hmac(Encoding.UTF8.GetBytes("AWS4" + secret), "20261212");
@@ -512,14 +661,15 @@ namespace Test.Shared.Tests
             key = Hmac(key, "aws4_request");
             string signature = Convert.ToHexString(Hmac(key, policy)).ToLowerInvariant();
 
-            return new Form()
+            Form form = new Form()
                 .Field("key", "k")
                 .Field("x-amz-algorithm", "AWS4-HMAC-SHA256")
-                .Field("x-amz-credential", "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s3/aws4_request")
-                .Field("x-amz-date", "20261212T000000Z")
+                .Field("x-amz-credential", credential ?? "AKIAIOSFODNN7EXAMPLE/20261212/us-west-1/s3/aws4_request");
+            if (amzDate != "") form.Field("x-amz-date", amzDate ?? "20261212T000000Z");
+            return form
                 .Field("policy", policy)
                 .Field("x-amz-signature", signature)
-                .File("file", "f", null, new byte[] { 1 });
+                .File("file", "f", null, file ?? new byte[] { 1 });
         }
 
         private static byte[] Hmac(byte[] key, string data)
@@ -591,6 +741,8 @@ namespace Test.Shared.Tests
             public long FileLength { get; private set; }
             public string FileSha256 { get; private set; }
             public string FileName { get; private set; }
+            public string FileBaseName { get; private set; }
+            public NameValueCollection Resolved { get; private set; }
             public string FileContentType { get; private set; }
             public PostPolicy Policy { get; private set; }
             public string AccessKey { get; private set; }
@@ -613,6 +765,8 @@ namespace Test.Shared.Tests
                     Key = ctx.Request.Key;
                     Fields = ctx.Request.PostFields;
                     FileName = ctx.Request.PostFileName;
+                    FileBaseName = ctx.Request.PostFileBaseName;
+                    Resolved = ctx.Request.PostFieldsResolved;
                     FileContentType = ctx.Request.PostFileContentType;
                     Policy = ctx.Request.PostPolicy;
                     AccessKey = ctx.Request.AccessKey;

@@ -2,6 +2,36 @@
 
 ## Current Version
 
+v8.3.1 (2026-12-12)
+
+Fixes to browser-based POST uploads and their policies. Additive: no public API is removed; see "Changed".
+
+Fixed
+
+- `${filename}` is replaced by the base name of the file, the part of the part's filename after the last `/` or `\`, as AWS documents; before, the whole filename was used, so a path became part of the key
+- A quoted `filename=` in the file part's `Content-Disposition` is read as browsers send it, without backslash escapes: `C:\fakepath\a.txt` is no longer read as `C:fakepatha.txt`
+- `${filename}` is replaced in every form field, as AWS does, not only in `key`: the new `S3Request.PostFieldsResolved` has the substituted values (for example `Content-Disposition`, `success_action_redirect` and `x-amz-meta-*`), and the `success_action_redirect` and `success_action_status` S3Server answers with are taken from it. `PostFields` keeps the values as sent, which policy conditions are checked against (boto3 writes `{"key": "uploads/${filename}"}` into the policy)
+- `PostPolicy.Parse` turns every property of an object condition into its own `eq` condition; before, `{"acl": "private", "bucket": "b"}` checked `acl` only. An empty object is `400 InvalidPolicyDocument`
+- A Signature Version 4 POST is checked as presigned URLs are, before the secret key is looked up: `x-amz-date` must be present and well formed, and the credential scope must have a `yyyyMMdd` date equal to the day of `x-amz-date`, a valid region name, the `s3` service and the `aws4_request` terminator; a violation is `400 AuthorizationQueryParametersError` with the presigned checks' message. The region-name check (letters, digits and hyphens) now applies to presigned URLs too
+- A policy condition with an operator other than `eq`, `starts-with` or `content-length-range` is refused with `400 InvalidPolicyDocument` ("Invalid Policy: Invalid Condition: unknown operation '...'.") when the policy is decoded; before, it failed later as `AccessDenied`
+- `PostPolicyCondition.ToString` escapes quotes, backslashes and control characters, so the condition quoted in "Policy Condition failed" messages is valid JSON
+- The policy's `content-length-range` is enforced while `PostFile` streams, whether or not the application calls `Evaluate`: past the tightest maximum, reading fails and the request is answered `400 EntityTooLarge` with `MaxSizeAllowed`; a file that ends below the largest minimum is `400 EntityTooSmall` with `ProposedSize` and `MinSizeAllowed`
+
+Added
+
+- `S3Request.PostFileBaseName`, `S3Request.PostFieldsResolved`
+- `PostPolicy.GetContentLengthRange(out long? minimum, out long? maximum)`
+- `Error.ProposedSize`, `Error.MinSizeAllowed`, `Error.MaxSizeAllowed`, written when set; `PostPolicy.Evaluate` fills them for `EntityTooSmall` and `EntityTooLarge`
+
+Changed
+
+- A POST whose policy has `content-length-range` now fails while the file is read when the file is outside it, even if the application does not evaluate the policy
+- A policy with an unknown condition operator, or an empty object condition, is refused when decoded
+
+Tests
+
+- `PostUploads` suite: base names (Windows path, forward-slash path, mixed), substitution in every field and the redirect, object conditions with several properties, unknown operators, escaped `ToString`, SigV4 POST scope and `x-amz-date` errors, and streaming `content-length-range` (signed and unsigned forms). Compatibility scenario for a browser's `C:\fakepath` filename
+
 v8.3.0 (2026-12-12)
 
 Bucket lifecycle callbacks, new error codes and errors with any code, aws-chunked decoding of the ACL, ownership controls, and lifecycle bodies, and Amazon S3's answers for mixed authentication, malformed presigned credentials, expired presigned URLs, and plain chunked uploads. Additive minor release: no public API is removed; see "Changed" for behavior that differs from 8.2.1. The Amazon S3 answers below come from LocalStack's AWS-validated snapshots, the AWS documentation, and recorded Amazon S3 responses.

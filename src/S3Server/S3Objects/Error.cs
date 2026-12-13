@@ -372,6 +372,24 @@
         public long? MaxPostPreDataLengthBytes { get; set; } = null;
 
         /// <summary>
+        /// The size of the upload, as Amazon S3 includes for EntityTooSmall and EntityTooLarge.  Omitted when null.
+        /// </summary>
+        [XmlElement(ElementName = "ProposedSize")]
+        public long? ProposedSize { get; set; } = null;
+
+        /// <summary>
+        /// The smallest size allowed, as Amazon S3 includes for EntityTooSmall.  Omitted when null.
+        /// </summary>
+        [XmlElement(ElementName = "MinSizeAllowed")]
+        public long? MinSizeAllowed { get; set; } = null;
+
+        /// <summary>
+        /// The largest size allowed, as Amazon S3 includes for EntityTooLarge.  Omitted when null.
+        /// </summary>
+        [XmlElement(ElementName = "MaxSizeAllowed")]
+        public long? MaxSizeAllowed { get; set; } = null;
+
+        /// <summary>
         /// The request header naming functionality that is not implemented, as Amazon S3 includes for NotImplemented (for
         /// example Transfer-Encoding).  Omitted when null or empty.
         /// </summary>
@@ -821,6 +839,33 @@
         public bool ShouldSerializeMaxPostPreDataLengthBytes()
         {
             return MaxPostPreDataLengthBytes != null;
+        }
+
+        /// <summary>
+        /// Whether ProposedSize is serialized.
+        /// </summary>
+        /// <returns>True when set.</returns>
+        public bool ShouldSerializeProposedSize()
+        {
+            return ProposedSize != null;
+        }
+
+        /// <summary>
+        /// Whether MinSizeAllowed is serialized.
+        /// </summary>
+        /// <returns>True when set.</returns>
+        public bool ShouldSerializeMinSizeAllowed()
+        {
+            return MinSizeAllowed != null;
+        }
+
+        /// <summary>
+        /// Whether MaxSizeAllowed is serialized.
+        /// </summary>
+        /// <returns>True when set.</returns>
+        public bool ShouldSerializeMaxSizeAllowed()
+        {
+            return MaxSizeAllowed != null;
         }
 
         /// <summary>

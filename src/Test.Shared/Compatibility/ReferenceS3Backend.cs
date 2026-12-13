@@ -136,7 +136,7 @@ namespace Test.Shared.Compatibility
                 {
                     await ctx.Request.PostFile.CopyToAsync(ms).ConfigureAwait(false);
                     byte[] data = ms.ToArray();
-                    string contentType = ctx.Request.PostFields["Content-Type"];
+                    string contentType = ctx.Request.PostFieldsResolved["Content-Type"];
                     ReferenceObject o = new ReferenceObject
                     {
                         Data = data,

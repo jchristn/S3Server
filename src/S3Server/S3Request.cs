@@ -217,11 +217,19 @@
         /// <summary>
         /// The form fields of a browser-based POST upload (ObjectPost) that precede the file part, in the order sent.
         /// Names are matched without regard to case, as Amazon S3 does (PostFields["KEY"] finds a "key" field).  Values are
-        /// as sent (key before ${filename} substitution; see Key for the result).  Fields after the file part are ignored,
-        /// as Amazon S3 does.  Empty for other requests.  Never null.
+        /// as sent, before ${filename} substitution, which is what the policy's conditions are checked against (see
+        /// PostFieldsResolved for the values to store).  Fields after the file part are ignored, as Amazon S3 does.  Empty
+        /// for other requests.  Never null.
         /// The object's Content-Type, Cache-Control, x-amz-meta-* and similar settings arrive here, not in the headers.
         /// </summary>
         public NameValueCollection PostFields { get; private set; } = new NameValueCollection(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// PostFields with ${filename} in every value replaced by PostFileBaseName, as Amazon S3 applies the fields
+        /// (for example Content-Disposition, success_action_redirect, and x-amz-meta-*).  Key is the resolved key field.
+        /// Empty for other requests.  Never null.
+        /// </summary>
+        public NameValueCollection PostFieldsResolved { get; private set; } = new NameValueCollection(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// The content of the file part of a browser-based POST upload (ObjectPost), read from the request body as it is
@@ -233,9 +241,15 @@
         public Stream PostFile { get; private set; } = null;
 
         /// <summary>
-        /// The filename the file part of a browser-based POST upload carried in its Content-Disposition, or null.
+        /// The filename the file part of a browser-based POST upload carried in its Content-Disposition, as sent (a browser
+        /// may send a path such as C:\fakepath\a.txt), or null.
         /// </summary>
         public string PostFileName { get; private set; } = null;
+
+        /// <summary>
+        /// PostFileName after its last '/' or '\', the name Amazon S3 substitutes for ${filename}, or null.
+        /// </summary>
+        public string PostFileBaseName { get; private set; } = null;
 
         /// <summary>
         /// The Content-Type header of the file part of a browser-based POST upload, or null.  Amazon S3 takes the object's
@@ -245,10 +259,28 @@
 
         /// <summary>
         /// The decoded policy document of a browser-based POST upload, or null when the form has none.  S3Server decodes
-        /// it and verifies its signature; evaluating its expiration and conditions is the application's job (see
+        /// it, verifies its signature, and enforces its content-length-range while PostFile is read (EntityTooLarge,
+        /// EntityTooSmall); evaluating its expiration and other conditions is the application's job (see
         /// PostPolicy.Evaluate).
         /// </summary>
-        public PostPolicy PostPolicy { get; internal set; } = null;
+        public PostPolicy PostPolicy
+        {
+            get
+            {
+                return _PostPolicy;
+            }
+            internal set
+            {
+                _PostPolicy = value;
+                if (value != null && PostFile is PostFileStream file)
+                {
+                    value.GetContentLengthRange(out long? minimum, out long? maximum);
+                    file.SetLengthRange(minimum, maximum);
+                }
+            }
+        }
+
+        private PostPolicy _PostPolicy = null;
 
         /// <summary>
         /// For a request of type Unsupported, the Amazon S3 subresource it named (for example cors), so DefaultRequestHandler
@@ -1083,7 +1115,7 @@
 
         /// <summary>
         /// Read the form fields of a browser-based POST upload up to the file part, and expose the file part as PostFile.
-        /// Sets Key from the key field, with ${filename} replaced by the file part's filename.
+        /// Sets Key from the key field, and PostFieldsResolved, with ${filename} replaced by the file's base name.
         /// </summary>
         /// <param name="maxFieldsSize">Largest number of body bytes accepted before the file content.</param>
         /// <param name="maxFileSize">Largest file accepted.</param>
@@ -1146,6 +1178,7 @@
                     {
                         CheckPreData(reader.Consumed, maxFieldsSize);
                         PostFileName = fileName;
+                        PostFileBaseName = FileBaseName(fileName);
                         PostFileContentType = partContentType;
                         PostFile = new PostFileStream(reader, partDelimiter, maxFileSize, SetBodyError);
                         break;
@@ -1185,7 +1218,31 @@
                 throw new S3Exception(noKey);
             }
 
-            Key = key.Replace("${filename}", PostFileName ?? "");
+            // Amazon S3 replaces ${filename} in every field with the base name of the file the user chose.
+            foreach (string field in PostFields.AllKeys)
+            {
+                if (field == null) continue;
+                foreach (string v in PostFields.GetValues(field) ?? new string[0])
+                    PostFieldsResolved.Add(field, ReplaceFileName(v));
+            }
+
+            Key = ReplaceFileName(key);
+        }
+
+        private string ReplaceFileName(string value)
+        {
+            if (value == null) return null;
+            return value.Replace("${filename}", PostFileBaseName ?? "");
+        }
+
+        /// <summary>
+        /// The part of a filename after its last '/' or '\'.
+        /// </summary>
+        internal static string FileBaseName(string fileName)
+        {
+            if (fileName == null) return null;
+            int slash = Math.Max(fileName.LastIndexOf('/'), fileName.LastIndexOf('\\'));
+            return slash >= 0 ? fileName.Substring(slash + 1) : fileName;
         }
 
         #endregion
@@ -1259,9 +1316,10 @@
                 {
                     StringBuilder sb = new StringBuilder();
                     i++;
+                    // Browsers send a quoted value as is (a quote in a filename as %22), without backslash escapes, so
+                    // C:\fakepath\a.txt keeps its backslashes.
                     while (i < disposition.Length && disposition[i] != '"')
                     {
-                        if (disposition[i] == '\\' && i + 1 < disposition.Length) i++;
                         sb.Append(disposition[i]);
                         i++;
                     }

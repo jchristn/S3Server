@@ -1020,7 +1020,7 @@ When exceeded, S3Server automatically returns `EntityTooLarge` error.
 
 ### Browser-Based POST Uploads
 
-HTML forms and presigned POSTs (boto3 `generate_presigned_post`, the JavaScript SDK's `createPresignedPost`) send `POST /bucket` with a `multipart/form-data` body. S3Server reads the fields before the file part (limited to `OperationLimits.MaxPostFormFieldsSize`, 20 KB by default), sets `Key` (with `${filename}` replaced), verifies the policy signature when signatures are enabled, and calls `Object.Post` with the file part as a stream:
+HTML forms and presigned POSTs (boto3 `generate_presigned_post`, the JavaScript SDK's `createPresignedPost`) send `POST /bucket` with a `multipart/form-data` body. S3Server reads the fields before the file part (limited to `OperationLimits.MaxPostFormFieldsSize`, 20 KB by default), sets `Key`, verifies the policy signature and its SigV4 credential scope and `x-amz-date` when signatures are enabled, and calls `Object.Post` with the file part as a stream:
 
 ```csharp
 server.Object.Post = async (ctx) =>
@@ -1036,7 +1036,9 @@ server.Object.Post = async (ctx) =>
 };
 ```
 
-The response follows Amazon S3: `success_action_redirect` gives `303` to that URL with `bucket`, `key`, and `etag` added; `success_action_status` `200` or `201` (with a `PostResponse` body) is honored; anything else is `204`. Content-length-range in the policy is checked by `Evaluate` when the file length is passed in.
+The response follows Amazon S3: `success_action_redirect` gives `303` to that URL with `bucket`, `key`, and `etag` added; `success_action_status` `200` or `201` (with a `PostResponse` body) is honored; anything else is `204`.
+
+`${filename}` is replaced, in every field, by the base name of the chosen file (`PostFileBaseName`: the part after the last `/` or `\`, so a browser's `C:\fakepath\a.txt` gives `a.txt`). `PostFields` keeps the values as sent, which the policy's conditions are checked against; `PostFieldsResolved` has the substituted values to store (`Content-Disposition`, `x-amz-meta-*`, `success_action_redirect`). The policy's `content-length-range` is enforced while `PostFile` is read: past the maximum the read fails with `400 EntityTooLarge` (`MaxSizeAllowed`), and a file that ends below the minimum with `400 EntityTooSmall` (`ProposedSize`, `MinSizeAllowed`). A condition with an operator other than `eq`, `starts-with`, or `content-length-range` is refused with `400 InvalidPolicyDocument` when the policy is decoded.
 
 ## Known Limitations
 
@@ -1147,6 +1149,10 @@ Have a feature request or found an issue? Please [file an issue on GitHub](https
 ## Version History
 
 Refer to [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
+
+## New in v8.3.1
+
+- Browser-based POST uploads: `${filename}` is the file's base name and is replaced in every field (`PostFileBaseName`, `PostFieldsResolved`); backslashes in a quoted filename are kept; every property of an object policy condition is checked; unknown condition operators are `400 InvalidPolicyDocument`; `content-length-range` is enforced while the file streams; the SigV4 credential scope and `x-amz-date` of a POST are checked as for presigned URLs. See [CHANGELOG.md](CHANGELOG.md)
 
 ## New in v8.3.0
 

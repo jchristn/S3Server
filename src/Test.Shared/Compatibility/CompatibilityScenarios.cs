@@ -863,6 +863,20 @@ namespace Test.Shared.Compatibility
                 AssertHelper.IsTrue((r.Header("Location") ?? "").StartsWith(expected, StringComparison.Ordinal), "Location " + r.Header("Location"));
             }, token).ConfigureAwait(false);
 
+            // AWS documents ${filename} as the base name of the chosen file, recognized in every form field; browsers send
+            // a path such as C:\fakepath\name with its backslashes unescaped.
+            await runner.RunTestAsync("POST upload key ${filename} is the base name of a browser's C:\\fakepath path", async (ct) =>
+            {
+                string prefix = t.Key("post/fname/");
+                CompatResponse r = await t.PostFormAsync(CompatTarget.Query("key", prefix + "${filename}"), "C:\\fakepath\\base.txt", System.Text.Encoding.UTF8.GetBytes("based"), true, ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(204, r.StatusCode, "status (" + r + ")");
+                AssertHelper.IsTrue((r.Header("Location") ?? "").EndsWith("/" + t.Bucket + "/" + FormEncode(prefix + "base.txt"), StringComparison.Ordinal), "Location " + r.Header("Location"));
+
+                r = await Get(t, prefix + "base.txt", ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(200, r.StatusCode, "stored under the base name");
+                AssertHelper.AreEqual("based", r.Text, "stored body");
+            }, token).ConfigureAwait(false);
+
             await runner.RunTestAsync("POST upload without a key field returns 400 InvalidArgument", async (ct) =>
             {
                 CompatResponse r = await t.PostFormAsync(CompatTarget.Query("acl", "private"), "f.txt", new byte[] { 65 }, true, ct).ConfigureAwait(false);

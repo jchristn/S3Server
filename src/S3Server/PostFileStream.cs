@@ -60,6 +60,8 @@
         private readonly Action<S3Exception> _OnFailure;
         private long _BytesRead = 0;
         private bool _Done = false;
+        private long? _PolicyMinimum = null;
+        private long? _PolicyMaximum = null;
 
         #endregion
 
@@ -78,6 +80,22 @@
             _Delimiter = delimiter ?? throw new ArgumentNullException(nameof(delimiter));
             _MaxBytes = maxBytes;
             _OnFailure = onFailure;
+        }
+
+        #endregion
+
+        #region Internal-Methods
+
+        /// <summary>
+        /// Enforce a policy's content-length-range while the file streams: past the maximum, reading fails with
+        /// EntityTooLarge; at the end of a file below the minimum, with EntityTooSmall.
+        /// </summary>
+        /// <param name="minimum">Smallest size allowed, or null.</param>
+        /// <param name="maximum">Largest size allowed, or null.</param>
+        internal void SetLengthRange(long? minimum, long? maximum)
+        {
+            _PolicyMinimum = minimum;
+            _PolicyMaximum = maximum;
         }
 
         #endregion
@@ -105,7 +123,8 @@
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <returns>Bytes read; 0 at the end of the file part.</returns>
         /// <exception cref="IOException">The body ended before the file part's boundary.</exception>
-        /// <exception cref="S3Exception">The file is larger than the limit (EntityTooLarge).</exception>
+        /// <exception cref="S3Exception">The file is larger than the limit or the policy's content-length-range
+        /// (EntityTooLarge), or ends below the policy's minimum (EntityTooSmall).</exception>
         public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
             if (buffer == null) throw new ArgumentNullException(nameof(buffer));
@@ -122,6 +141,13 @@
                 if (available == 0)
                 {
                     _Done = true;
+                    if (_PolicyMinimum != null && _BytesRead < _PolicyMinimum.Value)
+                    {
+                        S3Exception tooSmall = new S3Exception(PostPolicy.TooSmall(_BytesRead, _PolicyMinimum.Value));
+                        _OnFailure?.Invoke(tooSmall);
+                        throw tooSmall;
+                    }
+
                     return 0;
                 }
             }
@@ -141,6 +167,14 @@
             if (_BytesRead + n > _MaxBytes)
             {
                 S3Exception tooLarge = new S3Exception(new Error(ErrorCode.EntityTooLarge));
+                _OnFailure?.Invoke(tooLarge);
+                throw tooLarge;
+            }
+
+            if (_PolicyMaximum != null && _BytesRead + n > _PolicyMaximum.Value)
+            {
+                // The file's full size is not known while it streams, so ProposedSize is left out.
+                S3Exception tooLarge = new S3Exception(PostPolicy.TooLarge(null, _PolicyMaximum.Value));
                 _OnFailure?.Invoke(tooLarge);
                 throw tooLarge;
             }

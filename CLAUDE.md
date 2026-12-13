@@ -267,6 +267,10 @@ OperationLimitsSettings.MaxPutObjectSize controls maximum object size for PutObj
 
 Two layers: HTTP `Transfer-Encoding: chunked` (`TransferChunked`, removed by `HttpChunkedRequestStream`, so `Data` is the entity body) and `aws-chunked` (`AwsChunked`, decoded by `AwsChunkReader` in `ReadChunk`, trailers into `Trailers`). `Chunked` is either. `ReadChunk()` returns the innermost layer's chunks until `IsFinal`. S3Context never disposes the request stream (Watson owns it); a body read to its end keeps the connection alive. Body failures surface through the internal `BodyError` (IncompleteBody, EntityTooLarge).
 
+## Recent Changes in v8.3.1
+
+- POST uploads: ${filename} is the base name (PostFileBaseName) and is substituted in every field (PostFieldsResolved; PostFields stays as sent for policy checks); DispositionParameter does no backslash unescaping; PostPolicy object conditions yield one eq per property; unknown operators throw InvalidPolicyDocument in Parse; content-length-range enforced in PostFileStream (SetLengthRange, applied by the S3Request.PostPolicy setter); SigV4 POST scope/x-amz-date checked by S3Server.ValidateCredentialScope (shared with presigned URLs)
+
 ## Recent Changes in v8.3.0
 
 - Lifecycle callbacks (Bucket.ReadLifecycle/WriteLifecycle/DeleteLifecycle, request types BucketReadLifecycle/BucketWriteLifecycle/BucketDeleteLifecycle) and LifecycleConfiguration models; S3Server.ReadLifecycleConfiguration validates (LifecycleConfiguration.Validate) before the callback

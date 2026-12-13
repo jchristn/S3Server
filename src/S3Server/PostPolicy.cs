@@ -68,7 +68,8 @@
         /// </summary>
         /// <param name="base64">Base64 policy.</param>
         /// <returns>Policy.</returns>
-        /// <exception cref="S3Exception">InvalidPolicyDocument, with Amazon S3's message, when the policy cannot be decoded.</exception>
+        /// <exception cref="S3Exception">InvalidPolicyDocument, with Amazon S3's message, when the policy cannot be decoded
+        /// or a condition uses an operator other than eq, starts-with, or content-length-range.</exception>
         public static PostPolicy Parse(string base64)
         {
             string json;
@@ -108,7 +109,7 @@
                         && conditions.ValueKind == JsonValueKind.Array)
                     {
                         foreach (JsonElement c in conditions.EnumerateArray())
-                            policy.Conditions.Add(ParseCondition(c));
+                            policy.Conditions.AddRange(ParseCondition(c));
                     }
                 }
             }
@@ -150,8 +151,8 @@
             {
                 if (c.Operator.Equals("content-length-range", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (fileLength != null && c.Minimum != null && fileLength.Value < c.Minimum.Value) return new Error(ErrorCode.EntityTooSmall);
-                    if (fileLength != null && c.Maximum != null && fileLength.Value > c.Maximum.Value) return new Error(ErrorCode.EntityTooLarge);
+                    if (fileLength != null && c.Minimum != null && fileLength.Value < c.Minimum.Value) return TooSmall(fileLength.Value, c.Minimum.Value);
+                    if (fileLength != null && c.Maximum != null && fileLength.Value > c.Maximum.Value) return TooLarge(fileLength.Value, c.Maximum.Value);
                     continue;
                 }
 
@@ -188,6 +189,50 @@
 
             if (extra.Count > 0) return Denied("Invalid according to Policy: Extra input fields: " + String.Join(", ", extra));
             return null;
+        }
+
+        /// <summary>
+        /// The tightest content-length-range of the policy: the largest minimum and the smallest maximum, each null when no
+        /// condition sets it.  S3Server enforces it while the file part streams.
+        /// </summary>
+        /// <param name="minimum">Smallest file size allowed, or null.</param>
+        /// <param name="maximum">Largest file size allowed, or null.</param>
+        public void GetContentLengthRange(out long? minimum, out long? maximum)
+        {
+            minimum = null;
+            maximum = null;
+            foreach (PostPolicyCondition c in Conditions)
+            {
+                if (!c.Operator.Equals("content-length-range", StringComparison.OrdinalIgnoreCase)) continue;
+                if (c.Minimum != null && (minimum == null || c.Minimum.Value > minimum.Value)) minimum = c.Minimum;
+                if (c.Maximum != null && (maximum == null || c.Maximum.Value < maximum.Value)) maximum = c.Maximum;
+            }
+        }
+
+        #endregion
+
+        #region Internal-Methods
+
+        /// <summary>
+        /// EntityTooSmall as Amazon S3 answers a file below content-length-range.
+        /// </summary>
+        internal static Error TooSmall(long size, long minimum)
+        {
+            Error error = new Error(ErrorCode.EntityTooSmall);
+            error.ProposedSize = size;
+            error.MinSizeAllowed = minimum;
+            return error;
+        }
+
+        /// <summary>
+        /// EntityTooLarge as Amazon S3 answers a file above content-length-range; size is null when it is not known yet.
+        /// </summary>
+        internal static Error TooLarge(long? size, long maximum)
+        {
+            Error error = new Error(ErrorCode.EntityTooLarge);
+            error.ProposedSize = size;
+            error.MaxSizeAllowed = maximum;
+            return error;
         }
 
         #endregion
@@ -236,22 +281,28 @@
             return actual.StartsWith(prefix, StringComparison.Ordinal);
         }
 
-        private static PostPolicyCondition ParseCondition(JsonElement c)
+        private static List<PostPolicyCondition> ParseCondition(JsonElement c)
         {
-            PostPolicyCondition condition = new PostPolicyCondition();
+            List<PostPolicyCondition> ret = new List<PostPolicyCondition>();
 
             if (c.ValueKind == JsonValueKind.Object)
             {
+                // {"acl": "private", "bucket": "b"} is two exact-match conditions, one per property.
                 foreach (JsonProperty p in c.EnumerateObject())
                 {
-                    condition.Operator = "eq";
-                    condition.Field = p.Name.TrimStart('$');
-                    condition.Value = ScalarText(p.Value);
-                    break;
+                    PostPolicyCondition eq = new PostPolicyCondition();
+                    eq.Operator = "eq";
+                    eq.Field = p.Name.TrimStart('$');
+                    eq.Value = ScalarText(p.Value);
+                    ret.Add(eq);
                 }
 
-                return condition;
+                if (ret.Count < 1) throw Invalid("Invalid Policy: Invalid Simple-Condition: the condition object is empty.");
+                return ret;
             }
+
+            PostPolicyCondition condition = new PostPolicyCondition();
+            ret.Add(condition);
 
             if (c.ValueKind != JsonValueKind.Array) throw Invalid("Invalid Policy: Invalid JSON.");
 
@@ -259,6 +310,13 @@
             if (items.Count != 3) throw Invalid("Invalid Policy: Invalid JSON.");
 
             condition.Operator = ScalarText(items[0]) ?? "";
+            if (!condition.Operator.Equals("eq", StringComparison.OrdinalIgnoreCase)
+                && !condition.Operator.Equals("starts-with", StringComparison.OrdinalIgnoreCase)
+                && !condition.Operator.Equals("content-length-range", StringComparison.OrdinalIgnoreCase))
+            {
+                throw Invalid("Invalid Policy: Invalid Condition: unknown operation '" + condition.Operator + "'.");
+            }
+
             if (condition.Operator.Equals("content-length-range", StringComparison.OrdinalIgnoreCase))
             {
                 condition.Field = null;
@@ -272,7 +330,7 @@
                 condition.Value = ScalarText(items[2]);
             }
 
-            return condition;
+            return ret;
         }
 
         private static string ScalarText(JsonElement e)
