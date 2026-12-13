@@ -2,6 +2,16 @@
 
 ## Current Version
 
+v8.5.1 (2026-12-13)
+
+Fixed
+
+- A signed payload sent with `Content-Length` is verified on the read that reaches the declared length. In 8.5.0 the check ran only on a read that returned 0, so a callback that read exactly `Content-Length` bytes and stopped (a common pattern) never triggered it, and a body that did not match its `x-amz-content-sha256` was accepted. On a mismatch, that read now throws `XAmzContentSHA256Mismatch` and its bytes are not returned. Bodies without a declared length (`Transfer-Encoding: chunked`) are still verified on the read that returns 0
+
+Tests
+
+- A callback that reads exactly `Content-Length` bytes of a 200 KB body and stops: a matching body is read whole, and a mismatched one fails before the callback finishes (fails on 8.5.0)
+
 v8.5.0 (2026-12-13)
 
 Three defects found by an application adopting 8.4.0, fixed across the library, tests, and documentation, with the new answers checked against Amazon S3 (us-west-1) on 2026-12-13. A minor release because the fixes add public API; nothing is removed. See "Changed" for behavior that moves to match Amazon S3.

@@ -10,8 +10,9 @@ namespace S3ServerLibrary
     /// <summary>
     /// Read-only, forward-only stream that computes the SHA-256 of a request body as the caller reads it, and at the end
     /// of the body compares it with the hash the client signed in x-amz-content-sha256.  When they differ, the read that
-    /// reaches the end throws S3Exception (400 XAmzContentSHA256Mismatch, as Amazon S3 answers) instead of returning 0, so
-    /// the caller never sees a successful end of body.  A body that ends before Content-Length throws IncompleteBody.
+    /// reaches the end (the read that reaches the declared length, or the read that returns 0 when no length is declared)
+    /// throws S3Exception (400 XAmzContentSHA256Mismatch, as Amazon S3 answers) instead of returning, so the caller never
+    /// sees a successful end of body.  A body that ends before Content-Length throws IncompleteBody.
     /// The body is never buffered.  Not thread-safe.
     /// </summary>
     internal sealed class PayloadHashStream : Stream
@@ -234,6 +235,11 @@ namespace S3ServerLibrary
             {
                 _Hash.AppendData(buffer, offset, read);
                 _BytesRead += read;
+
+                // A reader that stops after the declared Content-Length never makes the read that returns 0, so the
+                // body is verified on the read that reaches the declared length; on a mismatch that read throws and
+                // its bytes are never returned.
+                if (_ExpectedLength != null && _BytesRead >= _ExpectedLength.Value) Complete();
                 return read;
             }
 

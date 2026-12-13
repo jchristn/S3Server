@@ -221,6 +221,42 @@ namespace Test.Shared.Tests
                 }, token).ConfigureAwait(false);
             }
 
+            await runner.RunTestAsync("A callback that reads exactly Content-Length bytes and stops is verified on the read that reaches the length", async (ct) =>
+            {
+                using (S3TestServer s = NewServer())
+                {
+                    string body = new string('a', 200000) + "end";
+                    string bad = new string('a', 200000) + "END";
+                    long committedBytes = -1;
+                    s.Server.Object.Write = async (ctx) =>
+                    {
+                        // Read the declared length and stop, never making the read that returns 0.
+                        byte[] buffer = new byte[65536];
+                        long remaining = ctx.Http.Request.ContentLength;
+                        long total = 0;
+                        while (remaining > 0)
+                        {
+                            int read = await ctx.Request.Data.ReadAsync(buffer, 0, (int)Math.Min(buffer.Length, remaining)).ConfigureAwait(false);
+                            if (read <= 0) break;
+                            total += read;
+                            remaining -= read;
+                        }
+
+                        committedBytes = total;
+                    };
+
+                    BucketLifecycleTests.Result ok = await SendSignedAsync(s, HttpMethod.Put, "/test-bucket/a.txt", Bytes(body), Sha256Hex(body), ct).ConfigureAwait(false);
+                    AssertHelper.AreEqual(200, ok.Status, "status: " + ok.Body);
+                    AssertHelper.AreEqual((long)body.Length, committedBytes, "matching body read whole");
+
+                    committedBytes = -1;
+                    string claimed = Sha256Hex(body);
+                    BucketLifecycleTests.Result r = await SendSignedAsync(s, HttpMethod.Put, "/test-bucket/a.txt", Bytes(bad), claimed, ct).ConfigureAwait(false);
+                    ExpectMismatch(r, claimed, bad);
+                    AssertHelper.AreEqual(-1L, committedBytes, "the callback never finished reading a mismatched body");
+                }
+            }, token).ConfigureAwait(false);
+
             await runner.RunTestAsync("A callback that catches the mismatch and returns is still answered XAmzContentSHA256Mismatch", async (ct) =>
             {
                 using (S3TestServer s = NewServer())

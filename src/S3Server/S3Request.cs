@@ -842,14 +842,15 @@
         /// <para>
         /// Signed payloads: when signature validation accepts a Signature Version 4 request whose x-amz-content-sha256 is a
         /// body hash (not UNSIGNED-PAYLOAD or a STREAMING-* value), this stream computes the SHA-256 of the body as it is
-        /// read, without buffering it, so bodies of any size are verified.  The read that reaches the end of the body
-        /// compares the hash and, when it differs, throws S3Exception with 400 XAmzContentSHA256Mismatch (Amazon S3's code,
-        /// message, ClientComputedContentSHA256, and S3ComputedContentSHA256) instead of returning 0; a body shorter than
-        /// its Content-Length throws S3Exception with IncompleteBody.  S3Server answers with that error even if the callback
-        /// catches it.  The check runs only when the body is read to its end, so a callback that streams Data must read
-        /// until a read returns 0, and must not commit (make visible, or replace an existing object with) what it stored
-        /// until that read has returned 0: write to a temporary location, read to the end, then commit.  DataAsBytes,
-        /// DataAsString, and ReadChunk perform the same check.
+        /// read, without buffering it, so bodies of any size are verified.  The read that reaches the end of the body (the
+        /// read that returns the last byte of the declared Content-Length, or, for a body without one, the read that returns
+        /// 0) compares the hash and, when it differs, throws S3Exception with 400 XAmzContentSHA256Mismatch (Amazon S3's
+        /// code, message, ClientComputedContentSHA256, and S3ComputedContentSHA256) instead of returning; a body shorter
+        /// than its Content-Length throws S3Exception with IncompleteBody.  S3Server answers with that error even if the
+        /// callback catches it.  The check runs only when the body is read to its end, so a callback that streams Data must
+        /// read the whole body (Content-Length bytes, or until a read returns 0), and must not commit (make visible, or
+        /// replace an existing object with) what it stored until that final read has returned: write to a temporary
+        /// location, read to the end, then commit.  DataAsBytes, DataAsString, and ReadChunk perform the same check.
         /// </para>
         /// </summary>
         /// <exception cref="S3Exception">Thrown by a read at the end of a signed payload whose hash differs

@@ -330,9 +330,9 @@ server.Service.GetSecretKey = (ctx) =>
 
 Signature V4 is accepted in either form Amazon S3 accepts: the `Authorization` header, or the query string of a presigned URL (`X-Amz-Algorithm`, `X-Amz-Credential`, `X-Amz-Date`, `X-Amz-Expires`, `X-Amz-SignedHeaders`, `X-Amz-Signature`, as produced by `aws s3 presign`, boto3 `generate_presigned_url`, and the AWS SDKs). For a presigned URL, `ctx.Request.AccessKey`, `Region`, `SignedHeaders`, and `Signature` come from the decoded query, so `GetSecretKey` looks the key up the same way. The signature is computed over `X-Amz-Date` and `UNSIGNED-PAYLOAD` (or the `x-amz-content-sha256` header when the client sends one). Before the secret key is looked up, a presigned URL with a missing or malformed parameter, or an `X-Amz-Expires` that is not 1 to 604800 seconds, is answered with `400 AuthorizationQueryParametersError`; an expired one, or one dated more than 15 minutes in the future, with `403 AccessDenied`.
 
-**Signed payloads.** When `x-amz-content-sha256` is a body hash (64 hexadecimal digits, as the AWS SDKs and CLI send for small uploads and XML bodies), the signature is checked against that value without reading the body, and the body is verified as it is read: `ctx.Request.Data` computes the SHA-256 while the callback reads, and the read that reaches the end of the body throws `S3Exception` with Amazon S3's `400 XAmzContentSHA256Mismatch` (with `ClientComputedContentSHA256` and `S3ComputedContentSHA256`) instead of returning 0. S3Server answers that error even when the callback catches the exception. Nothing is buffered, so a body of any size works (before 8.5.0 the body was read into one byte array, and a body over 2 GiB was answered `500`). `DataAsBytes`, `DataAsString`, and `ReadChunk` perform the same check. The contract for a callback that streams the body:
+**Signed payloads.** When `x-amz-content-sha256` is a body hash (64 hexadecimal digits, as the AWS SDKs and CLI send for small uploads and XML bodies), the signature is checked against that value without reading the body, and the body is verified as it is read: `ctx.Request.Data` computes the SHA-256 while the callback reads, and the read that reaches the end of the body (the read that returns the last byte of the `Content-Length`, or the read that returns 0 for a body without one) throws `S3Exception` with Amazon S3's `400 XAmzContentSHA256Mismatch` (with `ClientComputedContentSHA256` and `S3ComputedContentSHA256`) instead of returning. S3Server answers that error even when the callback catches the exception. Nothing is buffered, so a body of any size works (before 8.5.0 the body was read into one byte array, and a body over 2 GiB was answered `500`). `DataAsBytes`, `DataAsString`, and `ReadChunk` perform the same check. The contract for a callback that streams the body:
 
-- read `Data` until a read returns 0 (or `ReadChunk` until `IsFinal`); the hash is only compared at the end of the body
+- read the whole body: `Content-Length` bytes, or until a read returns 0 (or `ReadChunk` until `IsFinal`); the hash is only compared at the end of the body
 - do not commit the object (make it visible, or replace an existing version) until that read has returned: write to a temporary location, read to the end, then rename or commit; if the final read throws, discard what was written
 - `DataAsBytes` returns only after the check, but holds the body in memory, so use it only for bodies well under 2 GiB
 
@@ -1203,6 +1203,10 @@ Have a feature request or found an issue? Please [file an issue on GitHub](https
 ## Version History
 
 Refer to [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
+
+## New in v8.5.1
+
+- A signed payload is verified on the read that reaches its `Content-Length`, so a callback that reads exactly the declared length and stops is verified too. See [CHANGELOG.md](CHANGELOG.md)
 
 ## New in v8.5.0
 

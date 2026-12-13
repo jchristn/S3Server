@@ -267,6 +267,10 @@ OperationLimitsSettings.MaxPutObjectSize controls maximum object size for PutObj
 
 Two layers: HTTP `Transfer-Encoding: chunked` (`TransferChunked`, removed by `HttpChunkedRequestStream`, so `Data` is the entity body) and `aws-chunked` (`AwsChunked`, decoded by `AwsChunkReader` in `ReadChunk`, trailers into `Trailers`). `Chunked` is either. `ReadChunk()` returns the innermost layer's chunks until `IsFinal`. S3Context never disposes the request stream (Watson owns it); a body read to its end keeps the connection alive. Body failures surface through the internal `BodyError` (IncompleteBody, EntityTooLarge).
 
+## Recent Changes in v8.5.1
+
+- `PayloadHashStream` completes (verifies) on the read that reaches the declared Content-Length, not only on a read returning 0
+
 ## Recent Changes in v8.5.0
 
 - Signed payloads verified while streaming: `PayloadHashStream` wraps `S3Request.Data`; `DataAsBytes` (reads `Data` when verifying), `ReadChunk` (feeds `Observe`/`Complete` for HTTP chunks, reads `Data` in 64 KiB blocks for Content-Length bodies) check too. Failures go through `SetBodyError`; `InvokeCallbackAsync` rethrows `BodyError` after a callback returns (`ThrowIfBodyFailed`)
