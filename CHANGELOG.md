@@ -2,6 +2,10 @@
 
 ## Current Version
 
+v8.3.2 (2026-12-12)
+
+Republishes 8.3.1 with the right binaries. The S3Server 8.3.0 and 8.3.1 packages on nuget.org were packed from stale build output and contain the 8.2.1 library under the new version numbers; they are unlisted. 8.3.2 contains everything described for 8.3.0 and 8.3.1 below. No code change from 8.3.1.
+
 v8.3.1 (2026-12-12)
 
 Fixes to browser-based POST uploads and their policies. Additive: no public API is removed; see "Changed".

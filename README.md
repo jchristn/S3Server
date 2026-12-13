@@ -1150,6 +1150,10 @@ Have a feature request or found an issue? Please [file an issue on GitHub](https
 
 Refer to [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
 
+## New in v8.3.2
+
+- The 8.3.0 and 8.3.1 packages on nuget.org held 8.2.1 binaries; 8.3.2 is the first package with the 8.3.0 and 8.3.1 changes below
+
 ## New in v8.3.1
 
 - Browser-based POST uploads: `${filename}` is the file's base name and is replaced in every field (`PostFileBaseName`, `PostFieldsResolved`); backslashes in a quoted filename are kept; every property of an object policy condition is checked; unknown condition operators are `400 InvalidPolicyDocument`; `content-length-range` is enforced while the file streams; the SigV4 credential scope and `x-amz-date` of a POST are checked as for presigned URLs. See [CHANGELOG.md](CHANGELOG.md)
