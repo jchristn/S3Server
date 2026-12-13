@@ -44,6 +44,11 @@ namespace Test.Shared
         public bool TargetWasExecuted { get; private set; } = false;
 
         /// <summary>
+        /// When set, RunTestAsync records each test as skipped with this reason instead of running it.  Discovery is unaffected.
+        /// </summary>
+        public string SkipReason { get; set; } = null;
+
+        /// <summary>
         /// Per-test timeout in milliseconds.
         /// Default is 10000 (10 seconds).
         /// </summary>
@@ -102,6 +107,13 @@ namespace Test.Shared
             if (!String.IsNullOrEmpty(TargetTestName))
                 TargetWasSeen = true;
 
+            if (SkipReason != null)
+            {
+                TestResult skipped = TestResult.Skip(testName, SkipReason);
+                _Results.Add(skipped);
+                return skipped;
+            }
+
             DateTime start = DateTime.UtcNow;
             TestResult result;
 
@@ -123,6 +135,18 @@ namespace Test.Shared
 
             _Results.Add(result);
             return result;
+        }
+
+        /// <summary>
+        /// Record a failure that is not tied to a test body, for example a cleanup step that did not complete.
+        /// </summary>
+        /// <param name="name">Name to report.</param>
+        /// <param name="errorMessage">Error message.</param>
+        public void RecordFailure(string name, string errorMessage)
+        {
+            if (String.IsNullOrEmpty(name)) throw new ArgumentNullException(nameof(name));
+            if (DiscoveryOnly) return;
+            _Results.Add(new TestResult(name, false, 0, errorMessage));
         }
     }
 }

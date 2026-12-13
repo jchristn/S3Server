@@ -14,12 +14,14 @@ namespace Test.Compatibility
     ///
     /// Usage:
     ///   Test.Compatibility --target local
-    ///   Test.Compatibility --target s3 --bucket my-bucket [--region us-west-1] [--endpoint https://s3.us-west-1.amazonaws.com]
+    ///   Test.Compatibility --target s3 --bucket my-bucket [--region us-west-1] [--endpoint https://s3.us-west-1.amazonaws.com] [--allow-bucket-config-writes]
     ///   Test.Compatibility --serve 8000 [--bucket compat-bucket] [--no-signatures]
     ///
     /// For --target s3, credentials are read from S3COMPAT_ACCESS_KEY and S3COMPAT_SECRET_KEY (never from arguments).
     /// Scenarios only touch objects under a unique s3server-compat-* prefix and delete only that prefix afterward;
-    /// bucket settings and existing objects are never modified.
+    /// bucket settings and existing objects are never modified.  Scenarios that write bucket configuration are SKIPPED
+    /// against Amazon S3 unless --allow-bucket-config-writes is given, and even then they run only in a scratch
+    /// s3server-compat-cfg-* bucket the run creates and deletes, never in --bucket.
     /// </summary>
     public static class Program
     {
@@ -74,7 +76,11 @@ namespace Test.Compatibility
 
             using (CompatTarget target = new CompatTarget(endpoint, bucket, region, accessKey, secretKey, true))
             {
+                target.AllowBucketConfigWrites = options.ContainsKey("allow-bucket-config-writes");
                 Console.WriteLine("Target: Amazon S3 " + endpoint + "/" + bucket + " (prefix " + target.Prefix + ")");
+                Console.WriteLine(target.AllowBucketConfigWrites
+                    ? "Bucket-configuration scenarios: run in a scratch bucket this run creates and deletes (never in " + bucket + ")"
+                    : "Bucket-configuration scenarios: SKIPPED (pass --allow-bucket-config-writes to run them in a scratch bucket)");
                 return await Run(target).ConfigureAwait(false);
             }
         }
@@ -88,13 +94,22 @@ namespace Test.Compatibility
 
             foreach (TestResult result in runner.Results)
             {
+                if (result.Skipped)
+                {
+                    Console.WriteLine("SKIPPED  " + result.TestName);
+                    Console.WriteLine("      " + result.SkipReason);
+                    continue;
+                }
+
                 Console.WriteLine((result.Passed ? "PASS  " : "FAIL  ") + result.TestName);
                 if (!result.Passed) Console.WriteLine("      " + result.ErrorMessage);
             }
 
-            int failed = runner.Results.Count(r => !r.Passed);
+            int passed = runner.Results.Count(r => r.Passed);
+            int skipped = runner.Results.Count(r => r.Skipped);
+            int failed = runner.Results.Count(r => !r.Passed && !r.Skipped);
             Console.WriteLine();
-            Console.WriteLine("Total: " + runner.Results.Count + "  Passed: " + (runner.Results.Count - failed) + "  Failed: " + failed);
+            Console.WriteLine("Total: " + runner.Results.Count + "  Passed: " + passed + "  Failed: " + failed + "  Skipped: " + skipped);
             return failed == 0 ? 0 : 1;
         }
 

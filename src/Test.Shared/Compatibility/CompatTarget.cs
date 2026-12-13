@@ -12,6 +12,9 @@ namespace Test.Shared.Compatibility
     /// An S3 endpoint the compatibility scenarios run against: Amazon S3 or an S3Server instance.
     /// Every object the scenarios create lives under Prefix, and cleanup removes only objects under Prefix,
     /// so existing data in the bucket is never modified.
+    /// A target refuses to send a bucket-level write (PUT or DELETE on the bucket, which covers CreateBucket, DeleteBucket,
+    /// and every bucket configuration such as ?versioning, ?acl, ?policy, or ?lifecycle) unless its bucket was created by
+    /// this run (see CreateScratchBucketAsync), so a scenario cannot change the configuration of a bucket it was given.
     /// </summary>
     public class CompatTarget : IDisposable
     {
@@ -41,6 +44,19 @@ namespace Test.Shared.Compatibility
         /// True when the target is Amazon S3.
         /// </summary>
         public bool IsAmazon { get; private set; }
+
+        /// <summary>
+        /// True when this run created the bucket (CreateScratchBucketAsync) and deletes it afterward.  Only such a target
+        /// sends bucket-level writes.
+        /// </summary>
+        public bool OwnsBucket { get; private set; } = false;
+
+        /// <summary>
+        /// True to run the scenarios that write bucket configuration against Amazon S3.  Even then they run only in a
+        /// scratch bucket the run creates and deletes, never in Bucket.  Has no effect on other targets, where those
+        /// scenarios always run in a scratch bucket.  Default false.
+        /// </summary>
+        public bool AllowBucketConfigWrites { get; set; } = false;
 
         #endregion
 
@@ -131,6 +147,8 @@ namespace Test.Shared.Compatibility
             byte[] body = null,
             CancellationToken token = default)
         {
+            EnsureBucketWriteAllowed(method, key, query);
+
             string path = "/" + Bucket + (key != null ? "/" + SigV4Signer.UriEncode(key, true) : "");
             string qs = SigV4Signer.CanonicalQuery(query);
             string url = Endpoint + path + (qs.Length > 0 ? "?" + qs : "");
@@ -213,6 +231,9 @@ namespace Test.Shared.Compatibility
         /// <returns>Response.</returns>
         public async Task<CompatResponse> SendServiceAsync(HttpMethod method, List<KeyValuePair<string, string>> query = null, CancellationToken token = default)
         {
+            if (method != HttpMethod.Get && method != HttpMethod.Head)
+                throw new InvalidOperationException("Refusing to send " + method + " to the service endpoint: the compatibility scenarios only read it.");
+
             string qs = SigV4Signer.CanonicalQuery(query);
             using (HttpRequestMessage request = new HttpRequestMessage(method, Endpoint + "/" + (qs.Length > 0 ? "?" + qs : "")))
             {
@@ -410,6 +431,100 @@ namespace Test.Shared.Compatibility
         }
 
         /// <summary>
+        /// Create a bucket with a unique s3server-compat-cfg-* name, with the same endpoint, region, credentials, and prefix,
+        /// and return a target for it whose OwnsBucket is true.  The caller must call DeleteScratchBucketAsync and Dispose.
+        /// </summary>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>The scratch target, or null and a reason when the bucket could not be created.</returns>
+        public async Task<(CompatTarget Target, string Error)> CreateScratchBucketAsync(CancellationToken token = default)
+        {
+            string name = "s3server-compat-cfg-" + Guid.NewGuid().ToString("N").Substring(0, 16);
+            CompatTarget scratch = new CompatTarget(Endpoint, name, Region, _AccessKey, _SecretKey, IsAmazon, Prefix);
+            scratch.OwnsBucket = true;
+
+            try
+            {
+                byte[] body = null;
+                Dictionary<string, string> headers = null;
+                if (IsAmazon && !String.Equals(Region, "us-east-1", StringComparison.Ordinal))
+                {
+                    body = System.Text.Encoding.UTF8.GetBytes(
+                        "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><LocationConstraint>" + Region + "</LocationConstraint></CreateBucketConfiguration>");
+                    headers = new Dictionary<string, string> { { "Content-Type", "application/xml" } };
+                }
+
+                CompatResponse r = await scratch.SendAsync(HttpMethod.Put, null, null, headers, body, token).ConfigureAwait(false);
+                if (r.StatusCode == 200) return (scratch, null);
+
+                scratch.Dispose();
+                return (null, "CreateBucket " + name + " returned " + r.StatusCode + (r.ErrorCode != null ? " " + r.ErrorCode : ""));
+            }
+            catch (Exception e)
+            {
+                scratch.Dispose();
+                return (null, "CreateBucket " + name + " failed: " + e.Message);
+            }
+        }
+
+        /// <summary>
+        /// Empty and delete a bucket created by CreateScratchBucketAsync: every object version and delete marker, every
+        /// incomplete multipart upload, then the bucket.
+        /// </summary>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>Null when the bucket was deleted, otherwise why not.</returns>
+        public async Task<string> DeleteScratchBucketAsync(CancellationToken token = default)
+        {
+            if (!OwnsBucket) throw new InvalidOperationException("Refusing to delete bucket " + Bucket + ": this run did not create it.");
+
+            string error = null;
+            for (int attempt = 1; attempt <= 3; attempt++)
+            {
+                try
+                {
+                    for (int page = 0; page < 100; page++)
+                    {
+                        CompatResponse list = await SendAsync(HttpMethod.Get, null, Query("versions", null), token: token).ConfigureAwait(false);
+                        if (list.StatusCode != 200 || list.Xml == null) break;
+
+                        List<System.Xml.Linq.XElement> entries = list.Xml.Descendants()
+                            .Where(e => e.Name.LocalName == "Version" || e.Name.LocalName == "DeleteMarker").ToList();
+                        if (entries.Count < 1) break;
+
+                        foreach (System.Xml.Linq.XElement entry in entries)
+                        {
+                            string k = entry.Elements().First(e => e.Name.LocalName == "Key").Value;
+                            string v = entry.Elements().FirstOrDefault(e => e.Name.LocalName == "VersionId")?.Value;
+                            await SendAsync(HttpMethod.Delete, k, String.IsNullOrEmpty(v) ? null : Query("versionId", v), token: token).ConfigureAwait(false);
+                        }
+                    }
+
+                    CompatResponse uploads = await SendAsync(HttpMethod.Get, null, Query("uploads", null), token: token).ConfigureAwait(false);
+                    if (uploads.StatusCode == 200 && uploads.Xml != null)
+                    {
+                        foreach (System.Xml.Linq.XElement upload in uploads.Xml.Descendants().Where(e => e.Name.LocalName == "Upload"))
+                        {
+                            string k = upload.Elements().First(e => e.Name.LocalName == "Key").Value;
+                            string id = upload.Elements().First(e => e.Name.LocalName == "UploadId").Value;
+                            await SendAsync(HttpMethod.Delete, k, Query("uploadId", id), token: token).ConfigureAwait(false);
+                        }
+                    }
+
+                    CompatResponse del = await SendAsync(HttpMethod.Delete, null, token: token).ConfigureAwait(false);
+                    if (del.StatusCode == 204 || del.StatusCode == 404) return null;
+                    error = "DeleteBucket " + Bucket + " returned " + del.StatusCode + (del.ErrorCode != null ? " " + del.ErrorCode : "");
+                }
+                catch (Exception e)
+                {
+                    error = "DeleteBucket " + Bucket + " failed: " + e.Message;
+                }
+
+                if (attempt < 3) await Task.Delay(1000 * attempt, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            return error;
+        }
+
+        /// <summary>
         /// Dispose.
         /// </summary>
         public void Dispose()
@@ -423,6 +538,22 @@ namespace Test.Shared.Compatibility
         #endregion
 
         #region Private-Methods
+
+        /// <summary>
+        /// Throw before a bucket-level write reaches a bucket this run did not create.  Object requests (a key), reads,
+        /// DeleteObjects (POST ?delete), and a POST with no subresource (a form upload) are allowed.
+        /// </summary>
+        private void EnsureBucketWriteAllowed(HttpMethod method, string key, List<KeyValuePair<string, string>> query)
+        {
+            if (key != null || OwnsBucket) return;
+            if (method == HttpMethod.Get || method == HttpMethod.Head) return;
+            if (method == HttpMethod.Post && (query == null || query.All(q => q.Key == "delete"))) return;
+
+            string subresource = query != null && query.Count > 0 ? "?" + String.Join("&", query.Select(q => q.Key)) : "(no subresource)";
+            throw new InvalidOperationException(
+                "Refusing to send " + method + " " + subresource + " to bucket " + Bucket + ": bucket-level writes go only to a scratch bucket "
+                + "this run creates (CompatTarget.CreateScratchBucketAsync), never to the bucket the run was given.");
+        }
 
         private static async Task<CompatResponse> Capture(HttpClient client, HttpRequestMessage request, CancellationToken token)
         {

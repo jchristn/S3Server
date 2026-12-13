@@ -14,7 +14,10 @@ namespace Test.Shared.Compatibility
     /// Wire-level S3 compatibility scenarios.  Every expectation was recorded from Amazon S3, so the same scenarios can run
     /// against Amazon S3 (Test.Compatibility --target s3) to confirm the expectations, and against S3Server with the
     /// reference backend (the Compatibility suite) to confirm S3Server matches.
-    /// Scenarios only create, modify, and delete objects under the target's prefix; bucket settings are never changed.
+    /// Scenarios only create, modify, and delete objects under the target's prefix in the target's bucket; bucket settings
+    /// of that bucket are never changed.  The scenarios that send bucket-level writes (see BucketConfiguration) run only in
+    /// a scratch bucket the run creates and deletes, and against Amazon S3 only when CompatTarget.AllowBucketConfigWrites
+    /// is set; otherwise they are recorded as skipped.
     /// </summary>
     public static class CompatibilityScenarios
     {
@@ -77,7 +80,7 @@ namespace Test.Shared.Compatibility
                 await Multipart(runner, target, token).ConfigureAwait(false);
                 await Deletes(runner, target, token).ConfigureAwait(false);
                 await AclsTagsAndErrors(runner, target, token).ConfigureAwait(false);
-                await Versioning(runner, target, token).ConfigureAwait(false);
+                await BucketConfiguration(runner, target, token).ConfigureAwait(false);
                 await PartReads(runner, target, token).ConfigureAwait(false);
                 await SubresourceRouting(runner, target, token).ConfigureAwait(false);
                 await BucketListing(runner, target, token).ConfigureAwait(false);
@@ -95,6 +98,78 @@ namespace Test.Shared.Compatibility
         #endregion
 
         #region Scenario-Groups
+
+        /// <summary>
+        /// Run the scenario groups that send bucket-level writes (PUT or DELETE on the bucket: CreateBucket, DeleteBucket,
+        /// ?versioning, ?acl, ?ownershipControls, ?lifecycle, ?cors, ?policy, ?tagging, ?encryption, and so on).  They never
+        /// run against the target's own bucket: each run creates a bucket with a unique name, runs the groups there, and
+        /// deletes it, also when a scenario fails.  Against Amazon S3 they run only when AllowBucketConfigWrites is set, and
+        /// they are recorded as skipped otherwise or when the bucket cannot be created.  Add every new scenario that
+        /// writes bucket configuration to a group called here; CompatTarget refuses such a request to any other bucket.
+        /// </summary>
+        private static async Task BucketConfiguration(TestRunner runner, CompatTarget t, CancellationToken token)
+        {
+            async Task Groups(CompatTarget target)
+            {
+                await Versioning(runner, target, token).ConfigureAwait(false);
+            }
+
+            if (runner.DiscoveryOnly)
+            {
+                await Groups(t).ConfigureAwait(false);
+                return;
+            }
+
+            if (t.IsAmazon && !t.AllowBucketConfigWrites)
+            {
+                await SkipGroups(runner, "writes bucket configuration; pass --allow-bucket-config-writes to run it in a scratch bucket this run creates and deletes", () => Groups(t)).ConfigureAwait(false);
+                return;
+            }
+
+            CompatTarget scratch;
+            string error;
+            using (CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                cts.CancelAfter(TimeSpan.FromSeconds(60));
+                (scratch, error) = await t.CreateScratchBucketAsync(cts.Token).ConfigureAwait(false);
+            }
+
+            if (scratch == null)
+            {
+                await SkipGroups(runner, "writes bucket configuration, and a scratch bucket could not be created (" + error + ")", () => Groups(t)).ConfigureAwait(false);
+                return;
+            }
+
+            try
+            {
+                await Groups(scratch).ConfigureAwait(false);
+            }
+            finally
+            {
+                using (CancellationTokenSource cts = new CancellationTokenSource(TimeSpan.FromSeconds(120)))
+                {
+                    string deleteError = await scratch.DeleteScratchBucketAsync(cts.Token).ConfigureAwait(false);
+                    if (deleteError != null)
+                        runner.RecordFailure("Scratch bucket " + scratch.Bucket + " for bucket-configuration scenarios is deleted", deleteError + "; delete the bucket by hand");
+                }
+
+                scratch.Dispose();
+            }
+        }
+
+        private static async Task SkipGroups(TestRunner runner, string reason, Func<Task> groups)
+        {
+            string previous = runner.SkipReason;
+            runner.SkipReason = reason;
+            try
+            {
+                await groups().ConfigureAwait(false);
+            }
+            finally
+            {
+                runner.SkipReason = previous;
+            }
+        }
 
         private static async Task Ranges(TestRunner runner, CompatTarget t, CancellationToken token)
         {
@@ -674,7 +749,8 @@ namespace Test.Shared.Compatibility
 
         private static async Task Versioning(TestRunner runner, CompatTarget t, CancellationToken token)
         {
-            // Both requests are refused, so the bucket's versioning state never changes.
+            // Bucket-level writes: called only from BucketConfiguration, with a scratch bucket the run created.  Both
+            // requests are refused, so even the scratch bucket's versioning state never changes.
             await runner.RunTestAsync("PutBucketVersioning with no Status is 400 IllegalVersioningConfigurationException", async (ct) =>
             {
                 CompatResponse r = await t.SendAsync(HttpMethod.Put, null, CompatTarget.Query("versioning", null), Headers("Content-Type", "application/xml"),

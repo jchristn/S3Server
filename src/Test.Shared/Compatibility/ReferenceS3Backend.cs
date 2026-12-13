@@ -79,6 +79,13 @@ namespace Test.Shared.Compatibility
 
             server.Bucket.Write = async (ctx) => CreateBucket(ctx.Request.Bucket);
             server.Bucket.Exists = async (ctx) => _Buckets.ContainsKey(ctx.Request.Bucket);
+            server.Bucket.Delete = async (ctx) =>
+            {
+                ConcurrentDictionary<string, ReferenceObject> b = GetBucket(ctx.Request.Bucket);
+                if (!b.IsEmpty || _Uploads.Values.Any(u => u.Bucket == ctx.Request.Bucket)) throw new S3Exception(new Error(ErrorCode.BucketNotEmpty));
+                _Buckets.TryRemove(ctx.Request.Bucket, out _);
+                _Lifecycles.TryRemove(ctx.Request.Bucket, out _);
+            };
             server.Bucket.ReadLocation = async (ctx) => { GetBucket(ctx.Request.Bucket); return new LocationConstraint("us-west-1"); };
             server.Bucket.Read = async (ctx) => List(ctx);
             server.Bucket.ReadVersioning = async (ctx) => { GetBucket(ctx.Request.Bucket); return new VersioningConfiguration(); };

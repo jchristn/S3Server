@@ -258,6 +258,11 @@ Request/response bodies use XML serialization via SerializationHelper:
 - The `Compatibility` suite runs the scenarios against S3Server in CI
 - `dotnet run --project src/Test.Compatibility -- --target s3 --bucket <bucket>` re-checks them against Amazon S3, with credentials from `S3COMPAT_ACCESS_KEY` and `S3COMPAT_SECRET_KEY`; it only touches a unique `s3server-compat-*` prefix
 - When changing protocol behavior, verify it against Amazon S3 first, then encode it as a scenario
+- Bucket-configuration guard: scenarios that send a bucket-level write (`PUT`/`DELETE` on the bucket: CreateBucket, DeleteBucket, `?versioning`, `?acl`, `?ownershipControls`, `?lifecycle`, `?cors`, `?policy`, `?tagging`, `?encryption`, ...) live only in groups called from `CompatibilityScenarios.BucketConfiguration`
+  - With `--target s3` they are reported `SKIPPED` (not passes) unless `--allow-bucket-config-writes` is given; even then they run only in a unique `s3server-compat-cfg-*` bucket the run creates and deletes (in a `finally`), never in `--bucket`; if the bucket cannot be created the group is `SKIPPED` with the error
+  - Locally they always run, in a scratch bucket on the reference server (`ReferenceS3Backend` implements `Bucket.Delete`)
+  - `CompatTarget` throws on a bucket-level `PUT`/`DELETE` (or a bucket `POST` other than `?delete` or a form upload) to a bucket it does not own (`OwnsBucket`), so a misplaced scenario fails locally; `SendServiceAsync` allows only `GET`/`HEAD`
+  - Currently guarded: the two `Versioning` scenarios (PutBucketVersioning with no Status, and with Status Disabled); keep the README table in sync when adding one
 
 ## Size Limits
 

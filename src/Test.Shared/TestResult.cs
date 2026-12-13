@@ -28,6 +28,16 @@ namespace Test.Shared
         public string ErrorMessage { get; set; }
 
         /// <summary>
+        /// True when the test was not run (see SkipReason).  A skipped test is not a pass: Passed is false.
+        /// </summary>
+        public bool Skipped { get; set; } = false;
+
+        /// <summary>
+        /// Why the test was skipped, or null.
+        /// </summary>
+        public string SkipReason { get; set; } = null;
+
+        /// <summary>
         /// Instantiate.
         /// </summary>
         /// <param name="testName">Name of the test.</param>
@@ -40,6 +50,17 @@ namespace Test.Shared
             Passed = passed;
             RuntimeMs = runtimeMs;
             ErrorMessage = errorMessage;
+        }
+
+        /// <summary>
+        /// A result for a test that was not run.
+        /// </summary>
+        /// <param name="testName">Name of the test.</param>
+        /// <param name="reason">Why it was skipped.</param>
+        /// <returns>Result with Skipped set and Passed false.</returns>
+        public static TestResult Skip(string testName, string reason)
+        {
+            return new TestResult(testName, false, 0) { Skipped = true, SkipReason = reason };
         }
     }
 }

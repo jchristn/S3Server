@@ -1156,11 +1156,32 @@ export S3COMPAT_ACCESS_KEY=...
 export S3COMPAT_SECRET_KEY=...
 dotnet run --project src/Test.Compatibility/Test.Compatibility.csproj -- --target s3 --bucket my-bucket --region us-west-1
 
+# Also run the bucket-configuration scenarios, in a scratch bucket the run creates and deletes (never in my-bucket)
+dotnet run --project src/Test.Compatibility/Test.Compatibility.csproj -- --target s3 --bucket my-bucket --region us-west-1 --allow-bucket-config-writes
+
 # Host the reference server for external clients (AWS CLI, boto3, MinIO client)
 dotnet run --project src/Test.Compatibility/Test.Compatibility.csproj -- --serve 8000 --bucket compat-bucket
 ```
 
-Against Amazon S3, the scenarios create objects only under a unique `s3server-compat-*` prefix and delete only that prefix afterward. They never change bucket settings or touch other objects.
+Against Amazon S3, the scenarios create objects only under a unique `s3server-compat-*` prefix and delete only that prefix afterward. They never change the settings of the bucket you name or touch other objects in it.
+
+#### Bucket-configuration guard
+
+Some scenarios send bucket-level writes: a `PUT` or `DELETE` on the bucket itself, which covers CreateBucket, DeleteBucket, and bucket configuration such as `?versioning`, `?acl`, `?ownershipControls`, `?lifecycle`, `?cors`, `?policy`, `?tagging`, and `?encryption`. Some of these changes cannot be undone; versioning, once enabled, can only be suspended. So:
+
+- With `--target s3` these scenarios are printed as `SKIPPED` with the reason, unless you pass `--allow-bucket-config-writes`. Skipped scenarios are not counted as passes; the summary line reports them separately, and they do not fail the run.
+- With `--allow-bucket-config-writes`, they still never run against the `--bucket` you name. The run creates a bucket with a unique `s3server-compat-cfg-*` name in the same region, runs the group there, then deletes every object version, delete marker, and incomplete upload in it and deletes the bucket, also when a scenario fails. If the bucket cannot be created (for example, the credentials lack `s3:CreateBucket`), the group is printed as `SKIPPED` with the error. If it cannot be deleted, the run reports a failure naming the bucket so you can delete it by hand.
+- With `--target local` (and in the `Compatibility` suite in CI) the group always runs, in a scratch bucket on the reference server.
+- `CompatTarget` refuses to send any bucket-level `PUT` or `DELETE`, or a bucket `POST` other than DeleteObjects (`?delete`) and form uploads, to a bucket the run did not create. A future scenario that writes bucket configuration outside the guarded group fails locally instead of reaching a real bucket.
+
+Scenarios that touch bucket configuration (all in the `BucketConfiguration` group in `CompatibilityScenarios.cs`):
+
+| Scenario | Request |
+|---|---|
+| PutBucketVersioning with no Status is 400 IllegalVersioningConfigurationException | `PUT /{bucket}?versioning` (refused by Amazon S3) |
+| PutBucketVersioning with Status Disabled is 400 MalformedXML | `PUT /{bucket}?versioning` (refused by Amazon S3) |
+
+Other scenarios only read bucket configuration (`GET ?versioning`, `GET ?lifecycle`, `ListBuckets`) or write objects under the prefix (object `?acl` and `?tagging`, DeleteObjects, POST form uploads), and run against the bucket you name.
 
 Collect coverage for the library with the shared runsettings file:
 
