@@ -115,6 +115,9 @@
             _Server.Bucket.WriteVersioning = BucketWriteVersioning;
             _Server.Bucket.WriteWebsite = BucketWriteWebsite;
             _Server.Bucket.ReadMultipartUploads = BucketReadMultipartUploads;
+            _Server.Bucket.ReadLifecycle = BucketReadLifecycle;
+            _Server.Bucket.WriteLifecycle = BucketWriteLifecycle;
+            _Server.Bucket.DeleteLifecycle = BucketDeleteLifecycle;
 
             _Server.Object.Delete = ObjectDelete;
             _Server.Object.DeleteAcl = ObjectDeleteAcl;
@@ -350,6 +353,30 @@
             Tagging tagging = new Tagging(new TagSet(new List<Tag> { _Tag }));
 
             return tagging;
+        }
+
+        static async Task<LifecycleConfiguration> BucketReadLifecycle(S3Context ctx)
+        {
+            Console.WriteLine("BucketReadLifecycle: " + ctx.Request.Bucket);
+
+            LifecycleConfiguration lifecycle = new LifecycleConfiguration();
+            LifecycleRule rule = new LifecycleRule();
+            rule.ID = "expire-logs";
+            rule.Filter = new LifecycleRuleFilter("logs/");
+            rule.Expiration = new LifecycleExpiration { Days = 30 };
+            rule.AbortIncompleteMultipartUpload = new AbortIncompleteMultipartUpload(7);
+            lifecycle.Rules.Add(rule);
+            return lifecycle;
+        }
+
+        static async Task BucketWriteLifecycle(S3Context ctx, LifecycleConfiguration lifecycle)
+        {
+            Console.WriteLine("BucketWriteLifecycle: " + ctx.Request.Bucket + " (" + lifecycle.Rules.Count + " rule(s))");
+        }
+
+        static async Task BucketDeleteLifecycle(S3Context ctx)
+        {
+            Console.WriteLine("BucketDeleteLifecycle: " + ctx.Request.Bucket);
         }
 
         static async Task<VersioningConfiguration> BucketReadVersioning(S3Context ctx)

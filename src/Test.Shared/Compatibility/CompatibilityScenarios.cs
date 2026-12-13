@@ -70,6 +70,7 @@ namespace Test.Shared.Compatibility
                 await BucketListing(runner, target, token).ConfigureAwait(false);
                 await ChunkedBodies(runner, target, token).ConfigureAwait(false);
                 await PostUploads(runner, target, token).ConfigureAwait(false);
+                await Authentication(runner, target, token).ConfigureAwait(false);
             }
             finally
             {
@@ -746,6 +747,83 @@ namespace Test.Shared.Compatibility
                 r = await Get(t, key, ct).ConfigureAwait(false);
                 AssertHelper.StatusCodeEquals(200, r.StatusCode, "GET status");
                 AssertHelper.AreEqual("abc", r.Text, "stored body");
+            }, token).ConfigureAwait(false);
+
+            // Amazon S3 refuses plain Transfer-Encoding: chunked on PutObject with 501 NotImplemented naming the header
+            // (S3Server's ReferenceS3Server sets S3ServerSettings.RejectChunkedTransferEncoding to answer the same way).
+            await runner.RunTestAsync("PUT with plain Transfer-Encoding chunked (not aws-chunked) is 501 NotImplemented naming Transfer-Encoding", async (ct) =>
+            {
+                string key = t.Key("te-plain.txt");
+                CompatResponse r = await t.SendChunkedAsync(HttpMethod.Put, key, null, System.Text.Encoding.ASCII.GetBytes("plain"), "UNSIGNED-PAYLOAD", ct).ConfigureAwait(false);
+                ExpectError(r, 501, "NotImplemented");
+                AssertHelper.AreEqual("A header you provided implies functionality that is not implemented", r.Element("Message"), "message");
+                AssertHelper.AreEqual("Transfer-Encoding", r.Element("Header"), "Header");
+
+                r = await Get(t, key, ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(404, r.StatusCode, "nothing stored");
+            }, token).ConfigureAwait(false);
+        }
+
+        // Answers from Amazon S3 as recorded in LocalStack's AWS-validated snapshots (tests/aws/services/s3) and in the
+        // SigV4 query-authentication errors Amazon S3 documents and returns.
+        private static async Task Authentication(TestRunner runner, CompatTarget t, CancellationToken token)
+        {
+            await runner.RunTestAsync("A valid V4 presigned GET returns the object", async (ct) =>
+            {
+                CompatResponse r = await t.GetPresignedAsync(t.Key("ten.txt"), token: ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(200, r.StatusCode, "status (" + r + ")");
+                AssertHelper.AreEqual("0123456789", r.Text, "body");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("A presigned GET with an Authorization header is 400 InvalidArgument: only one auth mechanism", async (ct) =>
+            {
+                string authorization = "AWS4-HMAC-SHA256 Credential=" + t.AccessKey + "/20260101/" + t.Region + "/s3/aws4_request, SignedHeaders=host, Signature=" + new string('0', 64);
+                CompatResponse r = await t.GetPresignedAsync(t.Key("ten.txt"), authorization: authorization, token: ct).ConfigureAwait(false);
+                ExpectError(r, 400, "InvalidArgument", "Authorization", authorization);
+                AssertHelper.AreEqual(
+                    "Only one auth mechanism allowed; only the X-Amz-Algorithm query parameter, Signature query string parameter or the Authorization header should be specified",
+                    r.Element("Message"), "message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("A presigned GET whose credential service is not s3 is 400 AuthorizationQueryParametersError", async (ct) =>
+            {
+                CompatResponse r = await t.GetPresignedAsync(t.Key("ten.txt"), service: "s4", token: ct).ConfigureAwait(false);
+                ExpectError(r, 400, "AuthorizationQueryParametersError");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("A presigned GET whose credential does not end in aws4_request is 400 AuthorizationQueryParametersError", async (ct) =>
+            {
+                CompatResponse r = await t.GetPresignedAsync(t.Key("ten.txt"), terminal: "aws4_reqest", token: ct).ConfigureAwait(false);
+                ExpectError(r, 400, "AuthorizationQueryParametersError");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("A presigned GET whose credential date is not X-Amz-Date's is 400 AuthorizationQueryParametersError", async (ct) =>
+            {
+                string yesterday = DateTime.UtcNow.AddDays(-1).ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture);
+                CompatResponse r = await t.GetPresignedAsync(t.Key("ten.txt"), scopeDate: yesterday, token: ct).ConfigureAwait(false);
+                ExpectError(r, 400, "AuthorizationQueryParametersError");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("PutObjectAcl with no body and no ACL header is 400 MissingSecurityHeader", async (ct) =>
+            {
+                CompatResponse r = await t.SendAsync(HttpMethod.Put, t.Key("ten.txt"), CompatTarget.Query("acl", null), token: ct).ConfigureAwait(false);
+                ExpectError(r, 400, "MissingSecurityHeader");
+                AssertHelper.AreEqual("x-amz-acl", r.Element("MissingHeaderName"), "MissingHeaderName");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("PutObjectAcl with x-amz-acl and a body is 400 UnexpectedContent", async (ct) =>
+            {
+                byte[] body = System.Text.Encoding.UTF8.GetBytes("<AccessControlPolicy xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Owner><ID>x</ID></Owner><AccessControlList/></AccessControlPolicy>");
+                CompatResponse r = await t.SendAsync(HttpMethod.Put, t.Key("ten.txt"), CompatTarget.Query("acl", null), Headers("x-amz-acl", "private"), body, ct).ConfigureAwait(false);
+                ExpectError(r, 400, "UnexpectedContent");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("GET ?lifecycle on a bucket without one is 404 NoSuchLifecycleConfiguration", async (ct) =>
+            {
+                CompatResponse r = await t.SendAsync(HttpMethod.Get, null, CompatTarget.Query("lifecycle", null), token: ct).ConfigureAwait(false);
+                if (r.StatusCode == 200) return; // The bucket has a lifecycle configuration; scenarios never change bucket settings.
+                ExpectError(r, 404, "NoSuchLifecycleConfiguration");
+                AssertHelper.AreEqual(t.Bucket, r.Element("BucketName"), "BucketName");
             }, token).ConfigureAwait(false);
         }
 

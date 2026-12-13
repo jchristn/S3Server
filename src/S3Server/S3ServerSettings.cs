@@ -123,6 +123,16 @@
         public bool RouteSuffixRangesToReadRange { get; set; } = true;
 
         /// <summary>
+        /// When true, PutObject and UploadPart requests sent with HTTP/1.1 <c>Transfer-Encoding: chunked</c> whose body is not
+        /// aws-chunked (S3Request.TransferChunked true and S3Request.AwsChunked false) are refused as Amazon S3 refuses them:
+        /// 501 NotImplemented, "A header you provided implies functionality that is not implemented", with Header
+        /// Transfer-Encoding, before PreRequestHandler, signature validation, and any callback.  An aws-chunked body inside
+        /// HTTP chunking (as the AWS SDK for JavaScript v3 sends a stream body) is still accepted, as on Amazon S3.  When false,
+        /// such uploads are accepted and Data returns the de-framed body, as in earlier versions.  Default is false.
+        /// </summary>
+        public bool RejectChunkedTransferEncoding { get; set; } = false;
+
+        /// <summary>
         /// When false, headers Amazon S3 does not send are removed from the webserver's default response headers when the
         /// server is constructed: the request-only headers Host, Accept, Accept-Language, and Accept-Charset, the blanket
         /// Cache-Control, the CORS Access-Control-* headers (see EmitCorsHeaders), and Connection when the webserver has

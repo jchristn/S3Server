@@ -199,7 +199,24 @@ namespace Test.Shared.Tests
 
                 AssertHelper.StatusCodeEquals(HttpStatusCode.Forbidden, response, "expired V2 signed URL");
                 string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                AssertHelper.StringContains(body, "AccessDenied", "error body");
+                AssertHelper.StringContains(body, "<Code>AccessDenied</Code><Message>Request has expired</Message>", "Amazon S3's code and message");
+                string expected = DateTimeOffset.FromUnixTimeSeconds(expires).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+                AssertHelper.StringContains(body, "<Expires>" + expected + "</Expires><ServerTime>", "Expires and ServerTime");
+                AssertHelper.StringDoesNotContain(body, "<X-Amz-Expires>", "no X-Amz-Expires for Signature Version 2");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V2 signed URL with an Authorization header is 400 InvalidArgument (one auth mechanism)", async (ct) =>
+            {
+                string url = CreateV2SignedUrl(server, HttpMethod.Get, server.BaseUrl + "/" + server.Bucket + "/test-object.txt");
+                using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, url))
+                {
+                    request.Headers.TryAddWithoutValidation("Authorization", "AWS " + server.AccessKey + ":c2lnbmF0dXJl");
+                    HttpResponseMessage response = await server.HttpClient.SendAsync(request, ct).ConfigureAwait(false);
+                    string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    AssertHelper.StatusCodeEquals(HttpStatusCode.BadRequest, response, "status");
+                    AssertHelper.StringContains(body, "<Code>InvalidArgument</Code><Message>Only one auth mechanism allowed; only the X-Amz-Algorithm query parameter, Signature query string parameter or the Authorization header should be specified</Message>", "code and message");
+                    AssertHelper.StringContains(body, "<ArgumentName>Authorization</ArgumentName><ArgumentValue>AWS " + server.AccessKey + ":c2lnbmF0dXJl</ArgumentValue>", "argument");
+                }
             }, token).ConfigureAwait(false);
 
             await runner.RunTestAsync("Tampered V2 signed URL key is rejected", async (ct) =>

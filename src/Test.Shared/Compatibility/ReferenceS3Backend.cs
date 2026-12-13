@@ -36,6 +36,8 @@ namespace Test.Shared.Compatibility
 
         private ConcurrentDictionary<string, ReferenceUpload> _Uploads = new ConcurrentDictionary<string, ReferenceUpload>(StringComparer.Ordinal);
 
+        private ConcurrentDictionary<string, LifecycleConfiguration> _Lifecycles = new ConcurrentDictionary<string, LifecycleConfiguration>(StringComparer.Ordinal);
+
         #endregion
 
         #region Public-Methods
@@ -82,6 +84,13 @@ namespace Test.Shared.Compatibility
             server.Bucket.ReadVersioning = async (ctx) => { GetBucket(ctx.Request.Bucket); return new VersioningConfiguration(); };
             server.Bucket.ReadVersions = async (ctx) => ListVersions(ctx);
             server.Bucket.ReadMultipartUploads = async (ctx) => ListUploads(ctx);
+            server.Bucket.ReadLifecycle = async (ctx) =>
+            {
+                GetBucket(ctx.Request.Bucket);
+                return _Lifecycles.TryGetValue(ctx.Request.Bucket, out LifecycleConfiguration l) ? l : null;
+            };
+            server.Bucket.WriteLifecycle = async (ctx, l) => { GetBucket(ctx.Request.Bucket); _Lifecycles[ctx.Request.Bucket] = l; };
+            server.Bucket.DeleteLifecycle = async (ctx) => { GetBucket(ctx.Request.Bucket); _Lifecycles.TryRemove(ctx.Request.Bucket, out _); };
 
             server.Object.Write = async (ctx) =>
             {

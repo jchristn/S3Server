@@ -267,6 +267,14 @@ OperationLimitsSettings.MaxPutObjectSize controls maximum object size for PutObj
 
 Two layers: HTTP `Transfer-Encoding: chunked` (`TransferChunked`, removed by `HttpChunkedRequestStream`, so `Data` is the entity body) and `aws-chunked` (`AwsChunked`, decoded by `AwsChunkReader` in `ReadChunk`, trailers into `Trailers`). `Chunked` is either. `ReadChunk()` returns the innermost layer's chunks until `IsFinal`. S3Context never disposes the request stream (Watson owns it); a body read to its end keeps the connection alive. Body failures surface through the internal `BodyError` (IncompleteBody, EntityTooLarge).
 
+## Recent Changes in v8.3.0
+
+- Lifecycle callbacks (Bucket.ReadLifecycle/WriteLifecycle/DeleteLifecycle, request types BucketReadLifecycle/BucketWriteLifecycle/BucketDeleteLifecycle) and LifecycleConfiguration models; S3Server.ReadLifecycleConfiguration validates (LifecycleConfiguration.Validate) before the callback
+- ErrorCode members appended (ConditionalRequestConflict, MalformedTrailerError, AccessControlListNotSupported, NoSuchTagSet); Error.CustomCode, Error(string, int, string), settable HttpStatusCode; Error.Code is XmlIgnore and Error.WireCode is the serialized Code (NoSuchTagSetError goes out as NoSuchTagSet)
+- S3Request.DataAsBytes/DataAsString decode aws-chunked (cached); ReadAccessControlPolicy applies MissingSecurityHeader/InvalidRequest/UnexpectedContent/MalformedACLError
+- RefuseMixedAuthentication (400 InvalidArgument); presigned credential scope checks (service, terminal, date) give 400 AuthorizationQueryParametersError; expired errors carry Expires/ServerTime
+- S3ServerSettings.RejectChunkedTransferEncoding (default false): plain TE chunked PutObject/UploadPart answered 501 NotImplemented with Header
+
 ## Recent Changes in v8.2.1
 
 - SigV4 presigned URLs verified: S3Request.ParseV4QueryAuthentication sets AccessKey/Region/SignedHeaders/Signature from the query when there is no Authorization header; S3Server.ValidateV4PresignedParameters checks the parameters and expiry (400 AuthorizationQueryParametersError, 403 AccessDenied) before GetSecretKey; the signature uses X-Amz-Date, the query without X-Amz-Signature, and UNSIGNED-PAYLOAD

@@ -203,6 +203,10 @@ S3ServerSettings settings = new S3ServerSettings
     // for a bucket without a CORS configuration)
     EmitCorsHeaders = false,
 
+    // Optional: Answer PutObject and UploadPart sent with plain Transfer-Encoding: chunked
+    // (not aws-chunked) with 501 NotImplemented, as Amazon S3 does (default false, which accepts them)
+    RejectChunkedTransferEncoding = false,
+
     // Note: UseTcpServer is deprecated in v7.0; Watson now uses TCP natively
     UseTcpServer = false
 };
@@ -493,10 +497,23 @@ server.Object.Write = async (ctx) =>
 | `Bucket.ReadOwnershipControls` | Get ownership controls (throw `OwnershipControlsNotFoundError` when none) | GET | `/[bucket]?ownershipControls` | `OwnershipControls` |
 | `Bucket.WriteOwnershipControls` | Set ownership controls | PUT | `/[bucket]?ownershipControls` | `void` |
 | `Bucket.DeleteOwnershipControls` | Delete ownership controls | DELETE | `/[bucket]?ownershipControls` | `void` (204) |
+| `Bucket.ReadLifecycle` | Get lifecycle configuration (return `null` for `NoSuchLifecycleConfiguration`) | GET | `/[bucket]?lifecycle` | `LifecycleConfiguration` |
+| `Bucket.WriteLifecycle` | Set lifecycle configuration (validated before the callback) | PUT | `/[bucket]?lifecycle` | `void` |
+| `Bucket.DeleteLifecycle` | Delete lifecycle configuration | DELETE | `/[bucket]?lifecycle` | `void` (204) |
+
+**Lifecycle configuration.** `Bucket.WriteLifecycle` receives a `LifecycleConfiguration` that has passed `LifecycleConfiguration.Validate()`, which applies Amazon S3's rules (`MalformedXML`, `InvalidArgument`, `InvalidRequest`); an empty body is `400 MissingRequestBodyError`. The `x-amz-transition-default-minimum-object-size` header is in `TransitionDefaultMinimumObjectSize` and is echoed on the PUT and GET responses (`all_storage_classes_128K` by default). S3Server stores nothing and enforces no rule: keeping the configuration and expiring objects is the application's job.
+
+```csharp
+server.Bucket.ReadLifecycle = async (ctx) => _Lifecycles.TryGetValue(ctx.Request.Bucket, out LifecycleConfiguration l) ? l : null;
+server.Bucket.WriteLifecycle = async (ctx, lifecycle) => _Lifecycles[ctx.Request.Bucket] = lifecycle;
+server.Bucket.DeleteLifecycle = async (ctx) => _Lifecycles.TryRemove(ctx.Request.Bucket, out _);
+```
+
+**ACL and ownership bodies.** `Bucket.WriteAcl`, `Object.WriteAcl` and `Bucket.WriteOwnershipControls` receive the parsed body, decoded from aws-chunked when the client sent it that way. As on Amazon S3: no body and no ACL header is `400 MissingSecurityHeader`; `x-amz-acl` with an `x-amz-grant-*` header is `400 InvalidRequest`; an ACL header with a body is `400 UnexpectedContent`; a policy without `Owner` is `400 MalformedACLError`; an empty ownership controls body is `400 MissingRequestBodyError`. When the ACL comes from headers, the policy passed is `null`.
 
 **ListBuckets paging.** `ctx.Request.MaxBuckets` (`max-buckets`, 1 to 10000, null when absent), `ContinuationToken`, `Prefix`, and `BucketRegion` reach the callback. An invalid `max-buckets` is answered with Amazon S3's `400 InvalidArgument` before the callback runs. Set `ListAllMyBucketsResult.ContinuationToken` when there are more buckets and `Prefix` to echo the request's prefix; both are omitted when null. `Bucket.BucketRegion` and `Bucket.BucketArn` are written after `CreationDate` when set. The continuation token is opaque to S3Server: rejecting an invalid one (Amazon S3 sends `400 InvalidArgument`, "The continuation token provided is incorrect") is the callback's job.
 
-**Subresources S3Server does not route.** A request naming an Amazon S3 subresource that has no callback in S3Server (for example `?cors`, `?policy`, `?lifecycle`, `?encryption`) is never handled as the plain bucket or object operation: `DELETE /bucket?cors` does not delete the bucket. Its `RequestType` is `Unsupported` and `ctx.Request.UnsupportedSubresource` names the subresource; it reaches `DefaultRequestHandler` when one is set, and is otherwise answered with `501 NotImplemented`, or with Amazon S3's `405 MethodNotAllowed` (with `Method` and `ResourceType`) when Amazon S3 does not accept the method on that subresource (for example `DELETE /bucket?versioning`). Unknown querystring parameters are ignored as on Amazon S3 (`GET /bucket?foo` is ListObjects). A bucket subresource named on an object request is that bucket request with `Key` null, as on Amazon S3 (`GET /bucket/key?versioning` is GetBucketVersioning).
+**Subresources S3Server does not route.** A request naming an Amazon S3 subresource that has no callback in S3Server (for example `?cors`, `?policy`, `?encryption`, or `?lifecycle` when no lifecycle callback is set) is never handled as the plain bucket or object operation: `DELETE /bucket?cors` does not delete the bucket. Its `RequestType` is `Unsupported` and `ctx.Request.UnsupportedSubresource` names the subresource; it reaches `DefaultRequestHandler` when one is set, and is otherwise answered with `501 NotImplemented`, or with Amazon S3's `405 MethodNotAllowed` (with `Method` and `ResourceType`) when Amazon S3 does not accept the method on that subresource (for example `DELETE /bucket?versioning`). Unknown querystring parameters are ignored as on Amazon S3 (`GET /bucket?foo` is ListObjects). A bucket subresource named on an object request is that bucket request with `Key` null, as on Amazon S3 (`GET /bucket/key?versioning` is GetBucketVersioning).
 
 ### Object Callbacks
 
@@ -614,8 +631,8 @@ S3SignatureVersion SignatureVersion // Version2, Version4, or Unknown
 long ContentLength            // Request body size
 string ContentType            // Content type
 Stream Data                   // Entity body, without HTTP chunk framing (not disposed by S3Server)
-string DataAsString           // Request body as string (fully reads stream)
-byte[] DataAsBytes            // Request body as bytes (fully reads stream)
+string DataAsString           // Request body as string (fully reads stream; aws-chunked decoded)
+byte[] DataAsBytes            // Request body as bytes (fully reads stream; aws-chunked decoded)
 bool Chunked                  // Either chunk layer below is present
 bool TransferChunked          // HTTP/1.1 Transfer-Encoding: chunked
 bool AwsChunked               // aws-chunked body (Content-Encoding: aws-chunked or a STREAMING-* payload hash)
@@ -759,6 +776,20 @@ Common error codes:
 
 See `S3Objects/ErrorCode.cs` for the complete list of 60+ error codes.
 
+**Any Amazon S3 error.** To send a code S3Server does not list, give the code, status and message; the response carries `RequestId` and `HostId` as usual:
+
+```csharp
+throw new S3Exception(new Error("SlowDown", 503, "Please reduce your request rate."));
+
+// Or override a listed code's wire code or status
+Error e = new Error(ErrorCode.InvalidRequest);
+e.CustomCode = "InvalidObjectState";
+e.HttpStatusCode = 403;
+throw new S3Exception(e);
+```
+
+`Error.WireCode` is the code as sent. `ErrorCode.NoSuchTagSetError` is sent as Amazon S3's `NoSuchTagSet`.
+
 ### Conditional Requests (304 Not Modified)
 
 S3Server parses `If-Match`, `If-None-Match`, `If-Modified-Since`, and `If-Unmodified-Since` into `ctx.Request`. Your callback decides whether each condition holds, because only it knows the object's ETag and modification time. To answer `304 Not Modified`, add the `ETag` (and optionally `Last-Modified`) headers and throw `NotModified`. The response is sent with headers only, with no body and no `Content-Type`, as Amazon S3 does:
@@ -840,7 +871,7 @@ await client.PutObjectAsync(new PutObjectRequest
 A request body can carry two chunk layers, separately or nested:
 
 - HTTP/1.1 `Transfer-Encoding: chunked` (`ctx.Request.TransferChunked`). S3Server removes this framing: `ctx.Request.Data` is the entity body, so a callback that just reads `Data` works unchanged.
-- `aws-chunked` (`ctx.Request.AwsChunked`), sent by AWS SDKs for streaming SigV4 (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD`) and for uploads with a trailing checksum (`STREAMING-UNSIGNED-PAYLOAD-TRAILER`), with or without `Transfer-Encoding: chunked` around it. `Data` holds the aws-chunked frames; `ReadChunk` decodes them, and after the final chunk `ctx.Request.Trailers` holds the trailing headers (for example `x-amz-checksum-crc32`).
+- `aws-chunked` (`ctx.Request.AwsChunked`), sent by AWS SDKs for streaming SigV4 (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD`) and for uploads with a trailing checksum (`STREAMING-UNSIGNED-PAYLOAD-TRAILER`), with or without `Transfer-Encoding: chunked` around it. `Data` holds the aws-chunked frames; `ReadChunk` decodes them, and after the final chunk `ctx.Request.Trailers` holds the trailing headers (for example `x-amz-checksum-crc32`). `DataAsBytes` and `DataAsString` return the decoded body (and fill `Trailers`), for small bodies such as XML documents.
 
 `ctx.Request.Chunked` is true when either layer is present. `ReadChunk` returns the chunks of the innermost layer, so the same loop handles every case; the stored size is `ctx.Request.DecodedContentLength` when the client sent it:
 
@@ -1010,7 +1041,9 @@ The response follows Amazon S3: `success_action_redirect` gives `303` to that UR
 ## Known Limitations
 
 - **Chunk signature validation**: the per-chunk signatures of `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` bodies are not verified (the request signature is), and aws-chunked trailer checksums are exposed in `Trailers` but not verified
-- **Plain `Transfer-Encoding: chunked`** without aws-chunked is accepted; Amazon S3 answers `501 NotImplemented`
+- **Plain `Transfer-Encoding: chunked`** without aws-chunked is accepted by default; set `RejectChunkedTransferEncoding` to answer PutObject and UploadPart with Amazon S3's `501 NotImplemented`
+- **Lifecycle rules are not enforced**: S3Server parses and validates lifecycle configurations; expiring objects is left to the application
+- **Canned ACL values** (`x-amz-acl`) are passed to the callback without checking them against Amazon S3's list
 - **POST uploads**: a second file part is not detected, and a signed form without a policy is answered `403 AccessDenied` (Amazon S3 answers `500`)
 - **Subresources with no callback** on an object write or delete (for example `PUT /bucket/key?cors`) are answered `501` or reach `DefaultRequestHandler`; Amazon S3 applies them to the bucket
 - **Behavior that depends on stored data is left to callbacks**: for example, which part a `partNumber` read returns, versioning semantics, and bucket CORS configurations
@@ -1018,7 +1051,7 @@ The response follows Amazon S3: `success_action_redirect` gives `303` to that UR
 The following S3 operations are not exposed through callbacks (may be added in future releases):
 
 **Bucket operations:**
-- Accelerate, Analytics, CORS, Encryption, Inventory, Lifecycle, Notification, Object lock configuration, Policy status, Public access block, Metrics, Payment, Policy, Replication
+- Accelerate, Analytics, CORS, Encryption, Inventory, Notification, Object lock configuration, Policy status, Public access block, Metrics, Payment, Policy, Replication
 
 **Object operations:**
 - Torrent
@@ -1114,6 +1147,13 @@ Have a feature request or found an issue? Please [file an issue on GitHub](https
 ## Version History
 
 Refer to [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
+
+## New in v8.3.0
+
+- Bucket lifecycle callbacks (`Bucket.ReadLifecycle`, `WriteLifecycle`, `DeleteLifecycle`) with a validated `LifecycleConfiguration` model
+- New error codes (`ConditionalRequestConflict`, `MalformedTrailerError`, `AccessControlListNotSupported`, `NoSuchTagSet`) and errors with any code, status and message (`new Error(code, status, message)`, `Error.CustomCode`)
+- aws-chunked ACL, ownership controls and lifecycle bodies are decoded (`DataAsBytes`, `DataAsString`), and their missing or conflicting bodies and headers get Amazon S3's errors
+- Amazon S3's answers for mixed authentication, malformed presigned credential scopes, and expired presigned URLs; opt-in `RejectChunkedTransferEncoding`. See [CHANGELOG.md](CHANGELOG.md)
 
 ## New in v8.2.1
 

@@ -156,8 +156,18 @@
             if (_ErrorStage == null && !String.IsNullOrEmpty(stage)) _ErrorStage = stage;
         }
 
-        internal void MarkResponseError(ErrorCode code)
+        internal void MarkResponseError(Error error)
         {
+            if (error == null) return;
+
+            // An application-chosen code (Error.CustomCode) is recorded as sent.
+            if (!String.IsNullOrEmpty(error.CustomCode))
+            {
+                _ErrorType = error.CustomCode;
+                return;
+            }
+
+            ErrorCode code = error.Code;
             if (code == ErrorCode.NotModified) return;
 
             // An unexpected exception is more diagnostic than the InternalError code it is answered with.

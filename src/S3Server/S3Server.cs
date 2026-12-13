@@ -306,6 +306,19 @@
                         throw s3ctx.Request.ValidationError;
                     }
 
+                    if (_Settings.RejectChunkedTransferEncoding && IsPlainChunkedUpload(s3ctx.Request))
+                    {
+                        // Amazon S3 does not accept a body framed only by HTTP chunking.  The body is left unread, so the
+                        // webserver closes the connection after the response.
+                        _Settings.Logger?.Invoke(_Header + "Transfer-Encoding: chunked upload without aws-chunked refused");
+                        Error notImplemented = new Error(ErrorCode.NotImplemented);
+                        notImplemented.Message = "A header you provided implies functionality that is not implemented";
+                        notImplemented.Header = "Transfer-Encoding";
+                        S3Exception refused = new S3Exception(notImplemented);
+                        rt?.MarkException(refused, S3ServerTelemetryNames.StageParse);
+                        throw refused;
+                    }
+
                     if (!_Settings.RouteSuffixRangesToReadRange)
                         s3ctx.Request.RouteSuffixRangeAsObjectRead();
 
@@ -600,9 +613,13 @@
                         case S3RequestType.BucketWriteOwnershipControls:
                             if (Bucket.WriteOwnershipControls != null)
                             {
+                                string ownershipBody = s3ctx.Request.DataAsString;
+                                if (String.IsNullOrWhiteSpace(ownershipBody))
+                                    throw new S3Exception(new Error(ErrorCode.MissingRequestBodyError));
+
                                 try
                                 {
-                                    ownership = SerializationHelper.DeserializeXml<OwnershipControls>(s3ctx.Request.DataAsString);
+                                    ownership = SerializationHelper.DeserializeXml<OwnershipControls>(ownershipBody);
                                 }
                                 catch (InvalidOperationException ioe)
                                 {
@@ -636,6 +653,46 @@
                             }
                             break;
 
+                        case S3RequestType.BucketReadLifecycle:
+                            if (Bucket.ReadLifecycle != null)
+                            {
+                                LifecycleConfiguration lifecycle = await InvokeCallbackAsync(s3ctx, "Bucket.ReadLifecycle", () => Bucket.ReadLifecycle(s3ctx)).ConfigureAwait(false);
+                                if (lifecycle == null) throw new S3Exception(new Error(ErrorCode.NoSuchLifecycleConfiguration));
+                                if (!String.IsNullOrEmpty(lifecycle.TransitionDefaultMinimumObjectSize))
+                                    s3ctx.Response.Headers.Add(Constants.HeaderTransitionDefaultMinimumObjectSize, lifecycle.TransitionDefaultMinimumObjectSize);
+                                s3ctx.Response.StatusCode = 200;
+                                s3ctx.Response.ContentType = Constants.ContentTypeXml;
+                                await s3ctx.Response.Send(SerializationHelper.SerializeXml(lifecycle)).ConfigureAwait(false);
+                                return;
+                            }
+                            break;
+
+                        case S3RequestType.BucketWriteLifecycle:
+                            if (Bucket.WriteLifecycle != null)
+                            {
+                                LifecycleConfiguration lifecycle = ReadLifecycleConfiguration(s3ctx);
+                                await InvokeCallbackAsync(s3ctx, "Bucket.WriteLifecycle", () => Bucket.WriteLifecycle(s3ctx, lifecycle)).ConfigureAwait(false);
+                                s3ctx.Response.Headers.Add(
+                                    Constants.HeaderTransitionDefaultMinimumObjectSize,
+                                    lifecycle.TransitionDefaultMinimumObjectSize ?? LifecycleConfiguration.DefaultTransitionMinimumObjectSize);
+                                s3ctx.Response.StatusCode = 200;
+                                s3ctx.Response.ContentType = Constants.ContentTypeText;
+                                await s3ctx.Response.Send().ConfigureAwait(false);
+                                return;
+                            }
+                            break;
+
+                        case S3RequestType.BucketDeleteLifecycle:
+                            if (Bucket.DeleteLifecycle != null)
+                            {
+                                await InvokeCallbackAsync(s3ctx, "Bucket.DeleteLifecycle", () => Bucket.DeleteLifecycle(s3ctx)).ConfigureAwait(false);
+                                s3ctx.Response.StatusCode = 204;
+                                s3ctx.Response.ContentType = Constants.ContentTypeText;
+                                await s3ctx.Response.Send().ConfigureAwait(false);
+                                return;
+                            }
+                            break;
+
                         case S3RequestType.BucketReadWebsite:
                             if (Bucket.ReadWebsite != null)
                             {
@@ -661,22 +718,7 @@
                         case S3RequestType.BucketWriteAcl:
                             if (Bucket.WriteAcl != null)
                             {
-                                try
-                                {
-                                    // Canned ACLs (x-amz-acl) and grant headers (x-amz-grant-*) arrive with no body; the policy is null.
-                                    string aclBody = s3ctx.Request.DataAsString;
-                                    if (!String.IsNullOrWhiteSpace(aclBody))
-                                        acp = SerializationHelper.DeserializeXml<AccessControlPolicy>(aclBody);
-                                }
-                                catch (InvalidOperationException ioe)
-                                {
-                                    ioe.Data.Add("Context", s3ctx);
-                                    ioe.Data.Add("RequestBody", s3ctx.Request.DataAsString);
-                                    _Settings.Logger?.Invoke(_Header + "XML exception: " + Environment.NewLine + ioe.ToString());
-                                    await s3ctx.Response.Send(S3Objects.ErrorCode.MalformedACLError).ConfigureAwait(false);
-                                    return;
-                                }
-
+                                acp = ReadAccessControlPolicy(s3ctx);
                                 await InvokeCallbackAsync(s3ctx, "Bucket.WriteAcl", () => Bucket.WriteAcl(s3ctx, acp)).ConfigureAwait(false);
                                 s3ctx.Response.StatusCode = 200;
                                 s3ctx.Response.ContentType = Constants.ContentTypeText;
@@ -1279,22 +1321,7 @@
                         case S3RequestType.ObjectWriteAcl:
                             if (Object.WriteAcl != null)
                             {
-                                try
-                                {
-                                    // Canned ACLs (x-amz-acl) and grant headers (x-amz-grant-*) arrive with no body; the policy is null.
-                                    string aclBody = s3ctx.Request.DataAsString;
-                                    if (!String.IsNullOrWhiteSpace(aclBody))
-                                        acp = SerializationHelper.DeserializeXml<AccessControlPolicy>(aclBody);
-                                }
-                                catch (InvalidOperationException ioe)
-                                {
-                                    ioe.Data.Add("Context", s3ctx);
-                                    ioe.Data.Add("RequestBody", s3ctx.Request.DataAsString);
-                                    _Settings.Logger?.Invoke(_Header + "XML exception: " + Environment.NewLine + ioe.ToString());
-                                    await s3ctx.Response.Send(S3Objects.ErrorCode.MalformedACLError).ConfigureAwait(false);
-                                    return;
-                                }
-
+                                acp = ReadAccessControlPolicy(s3ctx);
                                 await InvokeCallbackAsync(s3ctx, "Object.WriteAcl", () => Object.WriteAcl(s3ctx, acp)).ConfigureAwait(false);
                                 s3ctx.Response.StatusCode = 200;
                                 s3ctx.Response.ContentType = Constants.ContentTypeText;
@@ -1725,6 +1752,8 @@
                 return;
             }
 
+            RefuseMixedAuthentication(s3ctx.Request);
+
             if (!HasAuthenticationMaterial(s3ctx))
             {
                 if (Service.IsAnonymousRequestAllowed != null
@@ -2131,14 +2160,32 @@
                 throw PresignedParameterError("Query-string authentication requires the X-Amz-Algorithm, X-Amz-Credential, X-Amz-Signature, X-Amz-Date, X-Amz-SignedHeaders, and X-Amz-Expires parameters.");
             }
 
-            if (credential.Split('/').Length < 5 || String.IsNullOrEmpty(request.AccessKey) || String.IsNullOrEmpty(request.Region))
+            string[] scope = credential.Split('/');
+            if (scope.Length < 5 || String.IsNullOrEmpty(request.AccessKey) || String.IsNullOrEmpty(request.Region))
                 throw PresignedParameterError("Error parsing the X-Amz-Credential parameter; expecting \"<access key>/<date>/<region>/<service>/aws4_request\".");
+
+            // The credential scope is <date>/<region>/<service>/aws4_request, as on Amazon S3.
+            string scopeDate = scope[scope.Length - 4];
+            string scopeService = scope[scope.Length - 2];
+            string scopeTerminal = scope[scope.Length - 1];
+
+            if (!DateTime.TryParseExact(scopeDate, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+                throw PresignedParameterError("Error parsing the X-Amz-Credential parameter; incorrect date format \"" + scopeDate + "\". This date in the credential must be in the format \"yyyyMMdd\".");
+
+            if (!String.Equals(scopeService, "s3", StringComparison.Ordinal))
+                throw PresignedParameterError("Error parsing the X-Amz-Credential parameter; incorrect service \"" + scopeService + "\". This endpoint belongs to \"s3\".");
+
+            if (!String.Equals(scopeTerminal, "aws4_request", StringComparison.Ordinal))
+                throw PresignedParameterError("Error parsing the X-Amz-Credential parameter; incorrect terminal \"" + scopeTerminal + "\". This endpoint uses \"aws4_request\".");
 
             if (!DateTime.TryParseExact(amzDate, Constants.AmazonTimestampFormatCompact, CultureInfo.InvariantCulture,
                 DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out DateTime signedUtc))
             {
                 throw PresignedParameterError("X-Amz-Date must be in the ISO8601 Long Format \"yyyyMMdd'T'HHmmss'Z'\".");
             }
+
+            if (!String.Equals(scopeDate, amzDate.Substring(0, 8), StringComparison.Ordinal))
+                throw PresignedParameterError("Invalid credential date \"" + scopeDate + "\". This date is not the same as X-Amz-Date: \"" + amzDate.Substring(0, 8) + "\".");
 
             if (!Int32.TryParse(expires, NumberStyles.None, CultureInfo.InvariantCulture, out int seconds) || seconds < 1)
                 throw PresignedParameterError("X-Amz-Expires must be a positive number of seconds.");
@@ -2159,6 +2206,9 @@
                 MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeExpired);
                 Error expired = new Error(ErrorCode.AccessDenied);
                 expired.Message = "Request has expired";
+                expired.AmzExpires = seconds.ToString(CultureInfo.InvariantCulture);
+                expired.Expires = signedUtc.AddSeconds(seconds).ToString(_ExpiryTimeFormat, CultureInfo.InvariantCulture);
+                expired.ServerTime = nowUtc.ToString(_ExpiryTimeFormat, CultureInfo.InvariantCulture);
                 throw new S3Exception(expired);
             }
 
@@ -2175,12 +2225,159 @@
             return null;
         }
 
+        private const string _ExpiryTimeFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'";
+
+        /// <summary>
+        /// Amazon S3 allows one authentication mechanism per request: a presigned URL (Signature Version 4 X-Amz-Algorithm,
+        /// X-Amz-Credential or X-Amz-Signature, or Signature Version 2 Signature) that also carries an Authorization header
+        /// is refused with 400 InvalidArgument, naming the Authorization header, before any key is looked up.
+        /// </summary>
+        internal static void RefuseMixedAuthentication(S3Request request)
+        {
+            if (request == null || String.IsNullOrEmpty(request.Authorization)) return;
+            if (!HasQuerystringAny(request,
+                "X-Amz-Algorithm", "x-amz-algorithm",
+                "X-Amz-Credential", "x-amz-credential",
+                "X-Amz-Signature", "x-amz-signature",
+                "Signature", "signature"))
+            {
+                return;
+            }
+
+            MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeUnsupported);
+            Error error = new Error(ErrorCode.InvalidArgument);
+            error.Message = MixedAuthenticationMessage;
+            error.ArgumentName = "Authorization";
+            error.ArgumentValue = request.Authorization;
+            throw new S3Exception(error);
+        }
+
+        /// <summary>
+        /// The message Amazon S3 sends with 400 InvalidArgument for a request authenticated two ways.
+        /// </summary>
+        internal const string MixedAuthenticationMessage = "Only one auth mechanism allowed; only the X-Amz-Algorithm query parameter, Signature query string parameter or the Authorization header should be specified";
+
         private static S3Exception PresignedParameterError(string message)
         {
             MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeMismatch);
             Error error = new Error(ErrorCode.AuthorizationQueryParametersError);
             error.Message = message;
             return new S3Exception(error);
+        }
+
+        /// <summary>
+        /// Whether the request is a PutObject or UploadPart whose body is framed only by HTTP chunking (not aws-chunked).
+        /// </summary>
+        internal static bool IsPlainChunkedUpload(S3Request request)
+        {
+            if (request == null) return false;
+            if (!request.TransferChunked || request.AwsChunked) return false;
+            return request.RequestType == S3RequestType.ObjectWrite || request.RequestType == S3RequestType.ObjectUploadPart;
+        }
+
+        private static readonly string[] _GrantHeaders = new[]
+        {
+            "x-amz-grant-full-control",
+            "x-amz-grant-read",
+            "x-amz-grant-read-acp",
+            "x-amz-grant-write",
+            "x-amz-grant-write-acp"
+        };
+
+        /// <summary>
+        /// Read the AccessControlPolicy of PutBucketAcl or PutObjectAcl from the decoded body (aws-chunked bodies included),
+        /// with Amazon S3's answers for the ways the body and the x-amz-acl and x-amz-grant-* headers combine.
+        /// Returns null when the ACL is given by headers.
+        /// </summary>
+        private AccessControlPolicy ReadAccessControlPolicy(S3Context s3ctx)
+        {
+            string body = s3ctx.Request.DataAsString;
+            bool hasBody = !String.IsNullOrWhiteSpace(body);
+            bool canned = s3ctx.Request.HeaderExists("x-amz-acl");
+            bool grants = false;
+            foreach (string header in _GrantHeaders)
+            {
+                if (s3ctx.Request.HeaderExists(header))
+                {
+                    grants = true;
+                    break;
+                }
+            }
+
+            if (!hasBody && !canned && !grants)
+            {
+                Error missing = new Error(ErrorCode.MissingSecurityHeader);
+                missing.Message = "Your request was missing a required header";
+                missing.MissingHeaderName = "x-amz-acl";
+                throw new S3Exception(missing);
+            }
+
+            if (canned && grants)
+            {
+                Error both = new Error(ErrorCode.InvalidRequest);
+                both.Message = "Specifying both Canned ACLs and Header Grants is not allowed";
+                throw new S3Exception(both);
+            }
+
+            if (hasBody && (canned || grants))
+            {
+                Error unexpected = new Error(ErrorCode.UnexpectedContent);
+                unexpected.Message = "This request does not support content";
+                throw new S3Exception(unexpected);
+            }
+
+            if (!hasBody) return null;
+
+            AccessControlPolicy policy;
+            try
+            {
+                policy = SerializationHelper.DeserializeXml<AccessControlPolicy>(body);
+            }
+            catch (InvalidOperationException ioe)
+            {
+                _Settings.Logger?.Invoke(_Header + "XML exception: " + Environment.NewLine + ioe.ToString());
+                throw new S3Exception(new Error(ErrorCode.MalformedACLError), ioe);
+            }
+
+            // Amazon S3 requires the Owner element.
+            if (policy == null || policy.Owner == null) throw new S3Exception(new Error(ErrorCode.MalformedACLError));
+            return policy;
+        }
+
+        /// <summary>
+        /// Read and check the LifecycleConfiguration of PutBucketLifecycleConfiguration from the decoded body.
+        /// </summary>
+        private LifecycleConfiguration ReadLifecycleConfiguration(S3Context s3ctx)
+        {
+            string minimumSize = s3ctx.Request.HeaderExists(Constants.HeaderTransitionDefaultMinimumObjectSize)
+                ? (s3ctx.Request.RetrieveHeaderValue(Constants.HeaderTransitionDefaultMinimumObjectSize) ?? "")
+                : null;
+
+            if (minimumSize != null && minimumSize != "all_storage_classes_128K" && minimumSize != "varies_by_storage_class")
+            {
+                Error invalid = new Error(ErrorCode.InvalidRequest);
+                invalid.Message = "Invalid TransitionDefaultMinimumObjectSize found: " + minimumSize;
+                throw new S3Exception(invalid);
+            }
+
+            string body = s3ctx.Request.DataAsString;
+            if (String.IsNullOrWhiteSpace(body)) throw new S3Exception(new Error(ErrorCode.MissingRequestBodyError));
+
+            LifecycleConfiguration lifecycle;
+            try
+            {
+                lifecycle = SerializationHelper.DeserializeXml<LifecycleConfiguration>(body);
+            }
+            catch (InvalidOperationException ioe)
+            {
+                _Settings.Logger?.Invoke(_Header + "XML exception: " + Environment.NewLine + ioe.ToString());
+                throw new S3Exception(new Error(ErrorCode.MalformedXML), ioe);
+            }
+
+            if (lifecycle == null) throw new S3Exception(new Error(ErrorCode.MalformedXML));
+            lifecycle.Validate();
+            lifecycle.TransitionDefaultMinimumObjectSize = minimumSize;
+            return lifecycle;
         }
 
         private static bool HasAuthenticationMaterial(S3Context s3ctx)
@@ -2265,11 +2462,17 @@
                 throw new S3Exception(new Error(ErrorCode.AccessDenied));
             }
 
-            if (expires < DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            DateTimeOffset nowV2 = DateTimeOffset.UtcNow;
+            if (expires < nowV2.ToUnixTimeSeconds())
             {
                 _Settings.Logger?.Invoke(_Header + "expired v2 signed URL expiration '" + s3ctx.Request.Expires + "'");
                 MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeExpired);
-                throw new S3Exception(new Error(ErrorCode.AccessDenied));
+                Error expired = new Error(ErrorCode.AccessDenied);
+                expired.Message = "Request has expired";
+                if (expires >= -62135596800L && expires <= 253402300799L)
+                    expired.Expires = DateTimeOffset.FromUnixTimeSeconds(expires).UtcDateTime.ToString(_ExpiryTimeFormat, CultureInfo.InvariantCulture);
+                expired.ServerTime = nowV2.UtcDateTime.ToString(_ExpiryTimeFormat, CultureInfo.InvariantCulture);
+                throw new S3Exception(expired);
             }
 
             string sigFullUrl = GetSignatureFullUrl(s3ctx);

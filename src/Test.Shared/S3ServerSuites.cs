@@ -67,7 +67,10 @@
                     new RunnerSuiteSource("PartNumberRead", "Part number reads", PartNumberReadTests.RunAllAsync),
                     new RunnerSuiteSource("SubresourceRouting", "Subresource routing", SubresourceRoutingTests.RunAllAsync),
                     new RunnerSuiteSource("VirtualHosting", "Virtual hosting", VirtualHostingTests.RunAllAsync),
-                    new RunnerSuiteSource("PostObject", "POST uploads", PostObjectTests.RunAllAsync)));
+                    new RunnerSuiteSource("PostObject", "POST uploads", PostObjectTests.RunAllAsync),
+                    new RunnerSuiteSource("BucketLifecycle", "Bucket lifecycle configuration", BucketLifecycleTests.RunAllAsync),
+                    new RunnerSuiteSource("ErrorCodes", "Error codes and custom errors", ErrorCodeTests.RunAllAsync),
+                    new RunnerSuiteSource("AclAndOwnershipBodies", "ACL, ownership, and lifecycle bodies", AclAndOwnershipBodyTests.RunAllAsync)));
         }
 
         /// <summary>

@@ -60,7 +60,8 @@
         /// <summary>
         /// Indicates if the entity body is <c>aws-chunked</c>: the Content-Encoding header contains <c>aws-chunked</c>, or
         /// x-amz-content-sha256 starts with <c>STREAMING-</c>.  S3Server does not decode or verify aws-chunked framing in
-        /// Data; read the frames with ReadChunk (which also fills Trailers), or decode Data yourself.  Default is false.
+        /// Data; read the frames with ReadChunk (which also fills Trailers), or decode Data yourself.  DataAsBytes and
+        /// DataAsString return the decoded payload (and fill Trailers).  Chunk signatures are not verified.  Default is false.
         /// </summary>
         public bool AwsChunked { get; private set; } = false;
 
@@ -613,7 +614,10 @@
                     || RequestType == S3RequestType.BucketWriteWebsite
                     || RequestType == S3RequestType.BucketReadOwnershipControls
                     || RequestType == S3RequestType.BucketWriteOwnershipControls
-                    || RequestType == S3RequestType.BucketDeleteOwnershipControls)
+                    || RequestType == S3RequestType.BucketDeleteOwnershipControls
+                    || RequestType == S3RequestType.BucketReadLifecycle
+                    || RequestType == S3RequestType.BucketWriteLifecycle
+                    || RequestType == S3RequestType.BucketDeleteLifecycle)
                 {
                     return true;
                 }
@@ -702,6 +706,8 @@
                     case S3RequestType.BucketWriteTags:
                     case S3RequestType.BucketWriteVersioning:
                     case S3RequestType.BucketWriteWebsite:
+                    case S3RequestType.BucketWriteLifecycle:
+                    case S3RequestType.BucketDeleteLifecycle:
                         return S3PermissionType.BucketWrite;
 
                     case S3RequestType.BucketExists:
@@ -712,6 +718,7 @@
                     case S3RequestType.BucketReadVersioning:
                     case S3RequestType.BucketReadVersions:
                     case S3RequestType.BucketReadWebsite:
+                    case S3RequestType.BucketReadLifecycle:
                         return S3PermissionType.BucketRead;
 
                     case S3RequestType.BucketReadAcl:
@@ -786,28 +793,45 @@
         public Stream Data { get; private set; } = null;
 
         /// <summary>
-        /// Data stream as a string.  Fully reads the data stream.
+        /// The decoded entity body as a UTF-8 string (see DataAsBytes).  Fully reads the data stream.
         /// </summary>
+        /// <exception cref="S3Exception">The aws-chunked framing is malformed or ends early (IncompleteBody).</exception>
         [JsonIgnore]
         public string DataAsString
         {
             get
             {
-                if (_HttpRequest != null) return _HttpRequest.DataAsString;
-                return null;
+                byte[] bytes = DataAsBytes;
+                if (bytes == null) return null;
+                return Encoding.UTF8.GetString(bytes);
             }
         }
 
         /// <summary>
-        /// Data stream as a byte array.  Fully reads the data stream.
+        /// The decoded entity body as a byte array.  Fully reads the data stream; later reads return the same bytes.
+        /// Both chunk layers are removed: the HTTP framing of a <c>Transfer-Encoding: chunked</c> request, and the
+        /// aws-chunked framing of a streaming-signature body (AwsChunked), whose trailing headers are added to Trailers.
+        /// S3Server reads XML request bodies (ACLs, ownership controls, tagging, lifecycle, and the others) this way, so a
+        /// client may send any of them aws-chunked.  Do not mix with reading Data or ReadChunk.
         /// </summary>
+        /// <exception cref="S3Exception">The aws-chunked framing is malformed or ends early (IncompleteBody).</exception>
         [JsonIgnore]
         public byte[] DataAsBytes
         {
             get
             {
-                if (_HttpRequest != null) return _HttpRequest.DataAsBytes;
-                return null;
+                if (_DecodedBody != null) return _DecodedBody;
+                if (_HttpRequest == null) return null;
+
+                byte[] raw = _HttpRequest.DataAsBytes;
+                if (raw == null || !AwsChunked)
+                {
+                    _DecodedBody = raw;
+                    return raw;
+                }
+
+                _DecodedBody = DecodeAwsChunked(raw);
+                return _DecodedBody;
             }
         }
 
@@ -839,6 +863,7 @@
 
         private Func<string, string> _FindMatchingBaseDomain = null;
         private HttpChunkedRequestStream _ChunkedBody = null;
+        private byte[] _DecodedBody = null;
         private S3Exception _BodyError = null;
 
         #endregion
@@ -1302,6 +1327,33 @@
 
         #region Private-Methods
 
+        private byte[] DecodeAwsChunked(byte[] raw)
+        {
+            if (raw.Length == 0) return raw;
+
+            using (MemoryStream source = new MemoryStream(raw, false))
+            using (MemoryStream decoded = new MemoryStream())
+            {
+                try
+                {
+                    while (true)
+                    {
+                        Chunk chunk = AwsChunkReader.ReadAsync(source, Trailers, CancellationToken.None).GetAwaiter().GetResult();
+                        if (chunk.Data != null && chunk.Data.Length > 0) decoded.Write(chunk.Data, 0, chunk.Data.Length);
+                        if (chunk.IsFinal) break;
+                    }
+                }
+                catch (IOException e)
+                {
+                    S3Exception incomplete = new S3Exception(new Error(ErrorCode.IncompleteBody), e);
+                    SetBodyError(incomplete);
+                    throw incomplete;
+                }
+
+                return decoded.ToArray();
+            }
+        }
+
         /// <summary>
         /// A Signature Version 4 presigned URL carries its authentication in the query (X-Amz-Algorithm, X-Amz-Credential,
         /// X-Amz-SignedHeaders, X-Amz-Signature), not in an Authorization header.  Set the access key, region, signed
@@ -1649,7 +1701,28 @@
                 case S3RequestType.ObjectUploadPartCopy:
                     ValidatePartNumber();
                     break;
+
+                case S3RequestType.BucketWrite:
+                    ValidateObjectOwnershipHeader();
+                    break;
             }
+        }
+
+        /// <summary>
+        /// CreateBucket's x-amz-object-ownership header, when present, must name an ObjectOwnershipEnum value; Amazon S3
+        /// refuses anything else (an empty value included) with 400 InvalidArgument naming the header.
+        /// </summary>
+        private void ValidateObjectOwnershipHeader()
+        {
+            if (!HeaderExists("x-amz-object-ownership")) return;
+
+            string value = RetrieveHeaderValue("x-amz-object-ownership") ?? "";
+            if (value == "BucketOwnerEnforced" || value == "BucketOwnerPreferred" || value == "ObjectWriter") return;
+
+            Error invalid = new Error(ErrorCode.InvalidArgument);
+            invalid.Message = "Invalid x-amz-object-ownership header: " + value;
+            invalid.ArgumentName = "x-amz-object-ownership";
+            throw new S3Exception(invalid);
         }
 
         private void ValidateInt(string name, string negativeArgumentName, string negativeMessage, bool negativeIncludesValue, params string[] keys)
@@ -2170,6 +2243,8 @@
                             RequestType = S3RequestType.BucketReadWebsite;
                         else if (QuerystringExists("ownershipControls"))
                             RequestType = S3RequestType.BucketReadOwnershipControls;
+                        else if (QuerystringExists("lifecycle"))
+                            RequestType = S3RequestType.BucketReadLifecycle;
                         else
                             RequestType = S3RequestType.BucketRead;
                     }
@@ -2211,6 +2286,8 @@
                             RequestType = S3RequestType.BucketWriteWebsite;
                         else if (QuerystringExists("ownershipControls"))
                             RequestType = S3RequestType.BucketWriteOwnershipControls;
+                        else if (QuerystringExists("lifecycle"))
+                            RequestType = S3RequestType.BucketWriteLifecycle;
                         else
                             RequestType = S3RequestType.BucketWrite;
                     }
@@ -2278,6 +2355,8 @@
                             RequestType = S3RequestType.BucketDeleteWebsite;
                         else if (QuerystringExists("ownershipControls"))
                             RequestType = S3RequestType.BucketDeleteOwnershipControls;
+                        else if (QuerystringExists("lifecycle"))
+                            RequestType = S3RequestType.BucketDeleteLifecycle;
                         else
                             RequestType = S3RequestType.BucketDelete;
                     }

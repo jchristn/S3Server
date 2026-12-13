@@ -225,6 +225,109 @@ namespace Test.Shared.Tests
                 }
             }, token).ConfigureAwait(false);
 
+            await runner.RunTestAsync("Transfer-Encoding chunked PutObjectAcl with an aws-chunked body: the policy is decoded", async (ct) =>
+            {
+                string acp = "<AccessControlPolicy><Owner><ID>admin</ID></Owner><AccessControlList></AccessControlList></AccessControlPolicy>";
+                string aws = acp.Length.ToString("x") + "\r\n" + acp + "\r\n0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n";
+                Dictionary<string, string> headers = new Dictionary<string, string>
+                {
+                    { "Content-Encoding", "aws-chunked" },
+                    { "x-amz-content-sha256", "STREAMING-UNSIGNED-PAYLOAD-TRAILER" },
+                    { "x-amz-trailer", "x-amz-checksum-crc32" }
+                };
+
+                using (ChunkedServer s = new ChunkedServer())
+                using (TcpClient client = await s.ConnectAsync().ConfigureAwait(false))
+                {
+                    NetworkStream network = client.GetStream();
+                    await WriteAsync(network, ChunkedPut(s, "/bucket/key.txt?acl", headers, HttpChunks(Encoding.ASCII.GetBytes(aws), 9)), ct).ConfigureAwait(false);
+                    RawResponse response = await RawResponse.ReadAsync(network, ct).ConfigureAwait(false);
+                    AssertHelper.AreEqual(200, response.StatusCode, "status: " + response.Body);
+                    AssertHelper.AreEqual("WriteAcl", s.LastCallback, "callback");
+                    AssertHelper.AreEqual("admin", s.LastPolicy.Owner.ID, "owner");
+                    AssertHelper.AreEqual("AAAAAA==", s.LastTrailers["x-amz-checksum-crc32"], "trailer");
+                }
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("Transfer-Encoding chunked PutBucketOwnershipControls: the body is de-framed", async (ct) =>
+            {
+                string xml = "<OwnershipControls><Rule><ObjectOwnership>BucketOwnerPreferred</ObjectOwnership></Rule></OwnershipControls>";
+                using (ChunkedServer s = new ChunkedServer())
+                using (TcpClient client = await s.ConnectAsync().ConfigureAwait(false))
+                {
+                    NetworkStream network = client.GetStream();
+                    await WriteAsync(network, ChunkedPut(s, "/bucket?ownershipControls", null, HttpChunks(Encoding.ASCII.GetBytes(xml), 11)), ct).ConfigureAwait(false);
+                    RawResponse response = await RawResponse.ReadAsync(network, ct).ConfigureAwait(false);
+                    AssertHelper.AreEqual(200, response.StatusCode, "status: " + response.Body);
+                    AssertHelper.AreEqual(S3ServerLibrary.S3Objects.ObjectOwnershipEnum.BucketOwnerPreferred, s.LastOwnership.Rules[0].ObjectOwnership, "rule");
+                }
+            }, token).ConfigureAwait(false);
+
+            foreach (string path in new[] { "/bucket/te.txt", "/bucket/te.bin?partNumber=1&uploadId=abc" })
+            {
+                string captured = path;
+                await runner.RunTestAsync("RejectChunkedTransferEncoding: plain chunked " + (path.Contains("partNumber") ? "UploadPart" : "PutObject") + " is 501 NotImplemented naming Transfer-Encoding", async (ct) =>
+                {
+                    using (ChunkedServer s = new ChunkedServer(rejectChunked: true))
+                    using (TcpClient client = await s.ConnectAsync().ConfigureAwait(false))
+                    {
+                        NetworkStream network = client.GetStream();
+                        await WriteAsync(network, ChunkedPut(s, captured, null, HttpChunks(Encoding.ASCII.GetBytes("plain chunked body"), 5)), ct).ConfigureAwait(false);
+                        RawResponse response = await RawResponse.ReadAsync(network, ct).ConfigureAwait(false);
+                        AssertHelper.AreEqual(501, response.StatusCode, "status");
+                        AssertHelper.StringContains(response.Body,
+                            "<Code>NotImplemented</Code><Message>A header you provided implies functionality that is not implemented</Message><Header>Transfer-Encoding</Header>",
+                            "error");
+                        AssertHelper.AreEqual(0, s.Callbacks, "no callback ran");
+                    }
+                }, token).ConfigureAwait(false);
+            }
+
+            await runner.RunTestAsync("RejectChunkedTransferEncoding: aws-chunked inside Transfer-Encoding chunked is still accepted", async (ct) =>
+            {
+                byte[] aws = Encoding.ASCII.GetBytes("3\r\nabc\r\n0\r\nx-amz-checksum-crc32:NSRBwg==\r\n\r\n");
+                Dictionary<string, string> headers = new Dictionary<string, string>
+                {
+                    { "Content-Encoding", "aws-chunked" },
+                    { "x-amz-content-sha256", "STREAMING-UNSIGNED-PAYLOAD-TRAILER" },
+                    { "x-amz-decoded-content-length", "3" }
+                };
+
+                using (ChunkedServer s = new ChunkedServer(useReadChunk: true, rejectChunked: true))
+                using (TcpClient client = await s.ConnectAsync().ConfigureAwait(false))
+                {
+                    NetworkStream network = client.GetStream();
+                    await WriteAsync(network, ChunkedPut(s, "/bucket/js.txt", headers, HttpChunks(aws, 7)), ct).ConfigureAwait(false);
+                    RawResponse response = await RawResponse.ReadAsync(network, ct).ConfigureAwait(false);
+                    AssertHelper.AreEqual(200, response.StatusCode, "status");
+                    AssertHelper.AreEqual("abc", Encoding.ASCII.GetString(s.LastBody), "decoded data");
+                }
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("RejectChunkedTransferEncoding: a Content-Length PutObject and a chunked ACL body are unaffected", async (ct) =>
+            {
+                using (ChunkedServer s = new ChunkedServer(rejectChunked: true))
+                using (TcpClient client = await s.ConnectAsync().ConfigureAwait(false))
+                {
+                    NetworkStream network = client.GetStream();
+                    await WriteAsync(network, ContentLengthPut(s, "/bucket/cl.txt", null, Encoding.ASCII.GetBytes("sized")), ct).ConfigureAwait(false);
+                    RawResponse first = await RawResponse.ReadAsync(network, ct).ConfigureAwait(false);
+                    AssertHelper.AreEqual(200, first.StatusCode, "Content-Length PUT");
+                    AssertHelper.AreEqual("sized", Encoding.ASCII.GetString(s.LastBody), "body");
+
+                }
+
+                using (ChunkedServer s = new ChunkedServer(rejectChunked: true))
+                using (TcpClient client = await s.ConnectAsync().ConfigureAwait(false))
+                {
+                    NetworkStream network = client.GetStream();
+                    string acp = "<AccessControlPolicy><Owner><ID>admin</ID></Owner><AccessControlList></AccessControlList></AccessControlPolicy>";
+                    await WriteAsync(network, ChunkedPut(s, "/bucket/cl.txt?acl", null, HttpChunks(Encoding.ASCII.GetBytes(acp), 20)), ct).ConfigureAwait(false);
+                    RawResponse second = await RawResponse.ReadAsync(network, ct).ConfigureAwait(false);
+                    AssertHelper.AreEqual(200, second.StatusCode, "chunked PutObjectAcl");
+                }
+            }, token).ConfigureAwait(false);
+
             await runner.RunTestAsync("HTTP/2 (h2c) PUT: Data is the body, unchanged", async (ct) =>
             {
                 using (ChunkedServer s = new ChunkedServer(http2: true))
@@ -271,7 +374,11 @@ namespace Test.Shared.Tests
             private bool _UseReadChunk;
             private bool _ThrowBeforeReading;
 
-            public ChunkedServer(bool useReadChunk = false, long maxPutObjectSize = 64L * 1024 * 1024, bool throwBeforeReading = false, bool http2 = false)
+            public int Callbacks { get; private set; }
+            public S3ServerLibrary.S3Objects.AccessControlPolicy LastPolicy { get; private set; }
+            public S3ServerLibrary.S3Objects.OwnershipControls LastOwnership { get; private set; }
+
+            public ChunkedServer(bool useReadChunk = false, long maxPutObjectSize = 64L * 1024 * 1024, bool throwBeforeReading = false, bool http2 = false, bool rejectChunked = false)
             {
                 _UseReadChunk = useReadChunk;
                 _ThrowBeforeReading = throwBeforeReading;
@@ -289,10 +396,24 @@ namespace Test.Shared.Tests
                 }
 
                 settings.OperationLimits.MaxPutObjectSize = maxPutObjectSize;
+                settings.RejectChunkedTransferEncoding = rejectChunked;
 
                 _Server = new S3Server(settings);
                 _Server.Object.Write = (ctx) => Capture(ctx, "Write");
                 _Server.Object.UploadPart = (ctx) => Capture(ctx, "UploadPart");
+                _Server.Object.WriteAcl = async (ctx, acp) =>
+                {
+                    Callbacks++;
+                    LastCallback = "WriteAcl";
+                    LastPolicy = acp;
+                    LastTrailers = ctx.Request.Trailers;
+                };
+                _Server.Bucket.WriteOwnershipControls = async (ctx, oc) =>
+                {
+                    Callbacks++;
+                    LastCallback = "WriteOwnershipControls";
+                    LastOwnership = oc;
+                };
                 _Server.Start();
             }
 
@@ -305,6 +426,7 @@ namespace Test.Shared.Tests
 
             private async Task Capture(S3Context ctx, string callback)
             {
+                Callbacks++;
                 LastCallback = callback;
                 LastTransferChunked = ctx.Request.TransferChunked;
                 LastAwsChunked = ctx.Request.AwsChunked;

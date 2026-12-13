@@ -2,6 +2,44 @@
 
 ## Current Version
 
+v8.3.0 (2026-12-12)
+
+Bucket lifecycle callbacks, new error codes and errors with any code, aws-chunked decoding of the ACL, ownership controls, and lifecycle bodies, and Amazon S3's answers for mixed authentication, malformed presigned credentials, expired presigned URLs, and plain chunked uploads. Additive minor release: no public API is removed; see "Changed" for behavior that differs from 8.2.1. The Amazon S3 answers below come from LocalStack's AWS-validated snapshots, the AWS documentation, and recorded Amazon S3 responses.
+
+Added
+
+- Bucket lifecycle configuration: `Bucket.ReadLifecycle` (`Func<S3Context, Task<LifecycleConfiguration>>`; return null to answer `404 NoSuchLifecycleConfiguration`, "The lifecycle configuration does not exist", with `BucketName`), `Bucket.WriteLifecycle` (`Func<S3Context, LifecycleConfiguration, Task>`) and `Bucket.DeleteLifecycle` (`Func<S3Context, Task>`, answered `204`) for `GET`, `PUT` and `DELETE /bucket?lifecycle`; request types `BucketReadLifecycle` (bucket read permission), `BucketWriteLifecycle` and `BucketDeleteLifecycle` (bucket write permission). Without a callback the request is still answered `501 NotImplemented` or reaches `DefaultRequestHandler`
+- Lifecycle models serialized as Amazon S3 does: `LifecycleConfiguration` (`Rules`, `TransitionDefaultMinimumObjectSize`, `DefaultTransitionMinimumObjectSize`, `Validate()`), `LifecycleRule` (`ID`, legacy `Prefix`, `Filter`, `Status`, `Transitions`, `Expiration`, `NoncurrentVersionTransitions`, `NoncurrentVersionExpiration`, `AbortIncompleteMultipartUpload`), `LifecycleRuleFilter` (`Prefix`, `Tag`, `ObjectSizeGreaterThan`, `ObjectSizeLessThan`, `And`), `LifecycleRuleAndOperator`, `LifecycleExpiration` (`Date`, `Days`, `ExpiredObjectDeleteMarker`), `LifecycleTransition`, `NoncurrentVersionExpiration`, `NoncurrentVersionTransition`, `AbortIncompleteMultipartUpload` and `LifecycleRuleStatusEnum`. Dates are written as `2030-01-01T00:00:00.000Z`
+- Before `Bucket.WriteLifecycle` runs, S3Server answers an empty body with `400 MissingRequestBodyError`, a body that is not a lifecycle configuration with `400 MalformedXML`, and applies `LifecycleConfiguration.Validate()` with Amazon S3's errors: `MalformedXML` for no rules, both or neither of `Prefix` and `Filter`, a filter with more than one condition outside `And`, more than one form of expiration, an empty `NoncurrentVersionExpiration` or `AbortIncompleteMultipartUpload`, or an unknown `Status`; `InvalidArgument` for an `ID` over 255 characters or used twice, `Days` below 1, or a `Date` that is not midnight UTC (`ArgumentName` `Date`); `InvalidRequest` for duplicate tag keys in `And`. The `x-amz-transition-default-minimum-object-size` header (`all_storage_classes_128K`, the default, or `varies_by_storage_class`) is passed in `TransitionDefaultMinimumObjectSize` and sent on the PUT and GET responses; another value is answered `400 InvalidRequest`
+- `ErrorCode.ConditionalRequestConflict` (`409`), `ErrorCode.MalformedTrailerError` (`400`), `ErrorCode.AccessControlListNotSupported` (`400`) and `ErrorCode.NoSuchTagSet` (`404`, with `BucketName`), with Amazon S3's messages, appended to the enumeration so existing values keep their numbers
+- Errors with any code, status and message, so a callback can send an Amazon S3 error S3Server does not list: `new Error(string code, int httpStatusCode, string message = null)`, `Error.CustomCode` (sent as `Code` in place of the `ErrorCode`), and a setter on `Error.HttpStatusCode` (100 to 599) that overrides the code's status. A code that names an `ErrorCode` member sets `Code` instead and keeps its default message. `Error.WireCode` is the code as sent; reading an error document with an unlisted code fills `CustomCode`. Telemetry records `CustomCode` as `error.type`
+- `Error.Header`, `Error.MissingHeaderName`, `Error.AmzExpires` (`X-Amz-Expires`), `Error.Expires` and `Error.ServerTime`, written before `RequestId` when set
+- `S3ServerSettings.RejectChunkedTransferEncoding` (default `false`): when true, a PutObject or UploadPart sent with plain HTTP `Transfer-Encoding: chunked` (not aws-chunked) is answered as Amazon S3 does, `501 NotImplemented` ("A header you provided implies functionality that is not implemented", `Header` `Transfer-Encoding`), before any callback runs. aws-chunked bodies inside HTTP chunking, and chunked bodies of other requests, are still accepted
+
+Fixed
+
+- `S3Request.DataAsBytes` and `DataAsString` return the decoded body: aws-chunked framing (`Content-Encoding: aws-chunked` or a `STREAMING-*` `x-amz-content-sha256`) is removed, with or without HTTP chunking around it, and `Trailers` is filled. PutBucketAcl, PutObjectAcl, PutBucketOwnershipControls, PutBucketLifecycleConfiguration and the other XML bodies S3Server reads are therefore accepted from SDKs that send them aws-chunked, where before they were answered `MalformedXML` or `MalformedACLError`. A malformed aws-chunked body is answered `400 IncompleteBody`
+- A request with both query authentication (presigned `X-Amz-Algorithm`, `X-Amz-Credential` or `X-Amz-Signature`, or Signature Version 2 `Signature`) and an `Authorization` header is answered as Amazon S3 does: `400 InvalidArgument`, "Only one auth mechanism allowed; only the X-Amz-Algorithm query parameter, Signature query string parameter or the Authorization header should be specified", with `ArgumentName` `Authorization` and `ArgumentValue` the header
+- A Signature Version 4 presigned URL whose credential scope does not name the `s3` service, does not end in `aws4_request`, has a malformed date, or has a date other than the date of `X-Amz-Date` is answered with Amazon S3's `400 AuthorizationQueryParametersError` and message, not `403`
+- An expired presigned URL is answered `403 AccessDenied` with Amazon S3's message "Request has expired" for Signature Version 2 too, and both versions now carry `Expires` and `ServerTime` (and `X-Amz-Expires` for Version 4), as Amazon S3 sends them
+- `NoSuchTagSetError` is sent as Amazon S3's `NoSuchTagSet` (with `BucketName`), which the AWS SDKs recognize; the enumeration member is kept for binary compatibility
+- PutBucketOwnershipControls with an empty body is answered `400 MissingRequestBodyError`, not `MalformedXML`
+- PutBucketAcl and PutObjectAcl follow Amazon S3: no body and no `x-amz-acl` or `x-amz-grant-*` header is `400 MissingSecurityHeader` (`MissingHeaderName` `x-amz-acl`); `x-amz-acl` together with a grant header is `400 InvalidRequest` ("Specifying both Canned ACLs and Header Grants is not allowed"); an ACL header together with a body is `400 UnexpectedContent`; a policy without `Owner` is `400 MalformedACLError`. A request whose ACL comes from headers reaches `WriteAcl` with a null policy, as before
+- CreateBucket with an invalid or empty `x-amz-object-ownership` header is answered `400 InvalidArgument` ("Invalid x-amz-object-ownership header: X", `ArgumentName` `x-amz-object-ownership`) before `Bucket.Write` runs
+- The default message of `NoSuchLifecycleConfiguration` is Amazon S3's, "The lifecycle configuration does not exist"
+
+Changed
+
+- `S3Request.DataAsBytes` and `DataAsString` decode aws-chunked bodies (see Fixed). An application that decoded the framing itself from these properties now receives the decoded body; `Data` and `ReadChunk` are unchanged
+- `Error.Code` is no longer serialized directly: it is `[XmlIgnore]`, and `WireCode` carries the `Code` element. The XML is the same except that `NoSuchTagSetError` is sent as `NoSuchTagSet`. `Error.HttpStatusCode` is `[XmlIgnore]` and settable
+- The empty-body, conflicting-header, and unknown-owner ACL cases above, and the empty ownership controls body, are answered with Amazon S3's codes rather than `MalformedXML` or `MalformedACLError`. An unknown `ObjectOwnership` value in the ownership controls body is still `MalformedXML`, which is what Amazon S3 answers
+- `?lifecycle` requests are routed to the new callbacks; before, they were always `Unsupported`
+
+Tests
+
+- New suites `BucketLifecycle`, `ErrorCodes` and `AclAndOwnershipBodies`, and new cases in `SignatureV4` (mixed authentication, credential scope service, terminal, date and format, expired-URL elements), `SignatureV2` (expired message, mixed authentication) and `ChunkedRequestBodies` (chunked ACL and ownership bodies, `RejectChunkedTransferEncoding` for PutObject and UploadPart, aws-chunked still accepted). Compatibility scenarios for plain chunked uploads, mixed authentication, the presigned credential scope errors, `MissingSecurityHeader`, `UnexpectedContent` and `NoSuchLifecycleConfiguration`; the reference server sets `RejectChunkedTransferEncoding`
+- The Test.Server sample implements the lifecycle callbacks
+
 v8.2.1 (2026-12-12)
 
 Fixes Signature Version 4 presigned URLs. No public API is removed or changed.

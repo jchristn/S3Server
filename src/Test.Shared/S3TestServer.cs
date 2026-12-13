@@ -128,6 +128,11 @@
         /// </summary>
         public AccessControlPolicy LastWriteAclPolicy { get; private set; } = null;
 
+        /// <summary>
+        /// Configuration passed to the most recent Bucket.WriteLifecycle invocation.
+        /// </summary>
+        public LifecycleConfiguration LastLifecycle { get; private set; } = null;
+
         #endregion
 
         #region Private-Members
@@ -142,6 +147,7 @@
         private int _ObjectReadRangeCount = 0;
         private int _ObjectUploadPartCount = 0;
         private int _WriteAclCount = 0;
+        private ConcurrentDictionary<string, LifecycleConfiguration> _Lifecycles = new ConcurrentDictionary<string, LifecycleConfiguration>(StringComparer.Ordinal);
         private Action<S3ServerSettings> _Configure = null;
 
         #endregion
@@ -424,6 +430,24 @@
 
             Server.Bucket.WriteTagging = async (ctx, tags) => { };
             Server.Bucket.DeleteTagging = async (ctx) => { };
+
+            // Lifecycle configurations are kept in memory per bucket; a bucket without one answers NoSuchLifecycleConfiguration.
+            Server.Bucket.ReadLifecycle = async (ctx) =>
+            {
+                _Lifecycles.TryGetValue(ctx.Request.Bucket, out LifecycleConfiguration lifecycle);
+                return lifecycle;
+            };
+
+            Server.Bucket.WriteLifecycle = async (ctx, lifecycle) =>
+            {
+                LastLifecycle = lifecycle;
+                _Lifecycles[ctx.Request.Bucket] = lifecycle;
+            };
+
+            Server.Bucket.DeleteLifecycle = async (ctx) =>
+            {
+                _Lifecycles.TryRemove(ctx.Request.Bucket, out _);
+            };
 
             Server.Bucket.ReadVersioning = async (ctx) =>
             {

@@ -287,10 +287,10 @@
         {
             if (error == null) throw new ArgumentNullException(nameof(error));
 
-            RequestTelemetry.Current?.MarkResponseError(error.Code);
+            RequestTelemetry.Current?.MarkResponseError(error);
 
             ChunkedTransfer = false;
-            if (error.Code == ErrorCode.NotModified) return await SendNotModified().ConfigureAwait(false);
+            if (error.Code == ErrorCode.NotModified && String.IsNullOrEmpty(error.CustomCode)) return await SendNotModified().ConfigureAwait(false);
 
             PopulateErrorIdentifiers(error);
 
@@ -436,6 +436,13 @@
                 error.Key = _S3Request.Key;
 
             if (error.Code == ErrorCode.OwnershipControlsNotFoundError && String.IsNullOrEmpty(error.BucketName))
+                error.BucketName = _S3Request.Bucket;
+
+            if ((error.Code == ErrorCode.NoSuchLifecycleConfiguration
+                || error.Code == ErrorCode.NoSuchTagSet
+                || error.Code == ErrorCode.NoSuchTagSetError)
+                && String.IsNullOrEmpty(error.CustomCode)
+                && String.IsNullOrEmpty(error.BucketName))
                 error.BucketName = _S3Request.Bucket;
 
             if (error.Code == ErrorCode.NoSuchBucket && String.IsNullOrEmpty(error.BucketName))

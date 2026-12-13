@@ -306,7 +306,8 @@
         internal static string ErrorTypeOf(Exception e)
         {
             if (e == null) return null;
-            if (e is S3Exception s3e && s3e.Error != null) return s3e.Error.Code.ToString();
+            if (e is S3Exception s3e && s3e.Error != null)
+                return !String.IsNullOrEmpty(s3e.Error.CustomCode) ? s3e.Error.CustomCode : s3e.Error.Code.ToString();
             return e.GetType().FullName;
         }
 

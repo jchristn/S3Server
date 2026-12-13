@@ -172,6 +172,38 @@ namespace Test.Shared.Compatibility
         }
 
         /// <summary>
+        /// Send a GET for an object with a Signature Version 4 presigned URL.  The credential scope can be malformed, and an
+        /// Authorization header can be added to send two auth mechanisms at once.
+        /// </summary>
+        /// <param name="key">Object key.</param>
+        /// <param name="service">Credential scope service.</param>
+        /// <param name="terminal">Credential scope terminal.</param>
+        /// <param name="scopeDate">Credential scope date, or null for today's.</param>
+        /// <param name="authorization">Authorization header to add, or null.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <returns>Response.</returns>
+        public async Task<CompatResponse> GetPresignedAsync(string key, string service = "s3", string terminal = "aws4_request", string scopeDate = null, string authorization = null, CancellationToken token = default)
+        {
+            string url = SigV4Signer.Presign("GET", Endpoint + "/" + Bucket + "/" + SigV4Signer.UriEncode(key, true), _AccessKey, _SecretKey, Region, DateTime.UtcNow, 300, service, terminal, scopeDate);
+            using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, url))
+            {
+                if (authorization != null) request.Headers.TryAddWithoutValidation("Authorization", authorization);
+                return await Capture(_Client, request, token).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// The access key, for building Authorization headers in scenarios.
+        /// </summary>
+        public string AccessKey
+        {
+            get
+            {
+                return _AccessKey;
+            }
+        }
+
+        /// <summary>
         /// Send a signed request to the service endpoint (path "/"), for example ListBuckets.
         /// </summary>
         /// <param name="method">HTTP method.</param>

@@ -1,6 +1,9 @@
 ﻿namespace S3ServerLibrary.S3Objects
 {
     using System;
+    using System.Collections.Generic;
+    using System.Reflection;
+    using System.Text.Json.Serialization;
     using System.Xml.Serialization;
 
     /// <summary>
@@ -12,10 +15,47 @@
         #region Public-Members
 
         /// <summary>
-        /// Error code.
+        /// Error code.  Sets the default Message and HttpStatusCode.  Not sent when CustomCode is set.
+        /// </summary>
+        [XmlIgnore]
+        public ErrorCode Code { get; set; } = ErrorCode.InternalError;
+
+        /// <summary>
+        /// An Amazon S3 error code that ErrorCode does not list, sent in the Code element in place of Code.  Use it to answer
+        /// with any S3 error without waiting for a library release: set Message and HttpStatusCode as well (or use the
+        /// Error(string, int, string) constructor), because the defaults follow Code.  Null (the default) sends Code.
+        /// </summary>
+        [XmlIgnore]
+        public string CustomCode { get; set; } = null;
+
+        /// <summary>
+        /// The code sent in the Code element: CustomCode when set, otherwise the Amazon S3 name of Code (NoSuchTagSetError is
+        /// sent as NoSuchTagSet, the code Amazon S3 uses).  Setting it, as XML deserialization does, sets Code when the value
+        /// names an ErrorCode member and CustomCode otherwise.
         /// </summary>
         [XmlElement(ElementName = "Code")]
-        public ErrorCode Code { get; set; } = ErrorCode.InternalError;
+        [JsonIgnore]
+        public string WireCode
+        {
+            get
+            {
+                if (!String.IsNullOrEmpty(CustomCode)) return CustomCode;
+                if (Code == ErrorCode.NoSuchTagSetError) return "NoSuchTagSet";
+                return NameOf(Code);
+            }
+            set
+            {
+                if (value != null && _CodesByName.TryGetValue(value, out ErrorCode code))
+                {
+                    Code = code;
+                    CustomCode = null;
+                }
+                else
+                {
+                    CustomCode = value;
+                }
+            }
+        }
 
         /// <summary>
         /// Message associated with the error.
@@ -26,6 +66,7 @@
             get
             {
                 if (_Message != null) return _Message;
+                if (!String.IsNullOrEmpty(CustomCode)) return null;
                 switch (Code)
                 {
                     case ErrorCode.AccessDenied:
@@ -40,6 +81,14 @@
                         return "The authorization header you provided is invalid.";
                     case ErrorCode.AuthorizationQueryParametersError:
                         return "The query-string authentication parameters you provided are missing or malformed.";
+                    case ErrorCode.ConditionalRequestConflict:
+                        return "The conditional request cannot succeed due to a conflicting operation against this resource.";
+                    case ErrorCode.MalformedTrailerError:
+                        return "The request contained trailing data that was not well-formed or did not conform to our published schema.";
+                    case ErrorCode.AccessControlListNotSupported:
+                        return "The bucket does not allow ACLs";
+                    case ErrorCode.NoSuchTagSet:
+                        return "The TagSet does not exist";
                     case ErrorCode.BadDigest:
                         return "The Content-MD5 you specified did not match what we received.";
                     case ErrorCode.BucketAlreadyExists:
@@ -147,7 +196,7 @@
                     case ErrorCode.NoSuchKey:
                         return "The specified key does not exist.";
                     case ErrorCode.NoSuchLifecycleConfiguration:
-                        return "The lifecycle configuration does not exist.";
+                        return "The lifecycle configuration does not exist";
                     case ErrorCode.NoSuchTagSetError:
                         return "The TagSet does not exist.";
                     case ErrorCode.NoSuchUpload:
@@ -323,6 +372,41 @@
         public long? MaxPostPreDataLengthBytes { get; set; } = null;
 
         /// <summary>
+        /// The request header naming functionality that is not implemented, as Amazon S3 includes for NotImplemented (for
+        /// example Transfer-Encoding).  Omitted when null or empty.
+        /// </summary>
+        [XmlElement(ElementName = "Header")]
+        public string Header { get; set; } = null;
+
+        /// <summary>
+        /// The name of the required header a request is missing, as Amazon S3 includes for MissingSecurityHeader (for example
+        /// x-amz-acl).  Omitted when null or empty.
+        /// </summary>
+        [XmlElement(ElementName = "MissingHeaderName")]
+        public string MissingHeaderName { get; set; } = null;
+
+        /// <summary>
+        /// The X-Amz-Expires value of an expired Signature Version 4 presigned URL, as Amazon S3 includes for AccessDenied
+        /// ("Request has expired").  Sent as the X-Amz-Expires element.  Omitted when null or empty.
+        /// </summary>
+        [XmlElement(ElementName = "X-Amz-Expires")]
+        public string AmzExpires { get; set; } = null;
+
+        /// <summary>
+        /// When an expired presigned URL expired, in ISO 8601 (yyyy-MM-ddTHH:mm:ssZ), as Amazon S3 includes for AccessDenied
+        /// ("Request has expired").  Omitted when null or empty.
+        /// </summary>
+        [XmlElement(ElementName = "Expires")]
+        public string Expires { get; set; } = null;
+
+        /// <summary>
+        /// The server's time when it refused an expired presigned URL, in ISO 8601 (yyyy-MM-ddTHH:mm:ssZ), as Amazon S3
+        /// includes for AccessDenied ("Request has expired").  Omitted when null or empty.
+        /// </summary>
+        [XmlElement(ElementName = "ServerTime")]
+        public string ServerTime { get; set; } = null;
+
+        /// <summary>
         /// Unique identifier for the request.
         /// </summary>
         [XmlElement(ElementName = "RequestId")]
@@ -341,13 +425,17 @@
         public string HostId { get; set; } = null;
 
         /// <summary>
-        /// HTTP status code.
+        /// HTTP status code.  Defaults to the status Amazon S3 sends for Code (500 when CustomCode is set); set it to answer
+        /// with another status, for example for a CustomCode.  Not serialized into the error body.
         /// </summary>
-        [XmlElement(ElementName = "HttpStatusCode")]
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when set outside 100 to 599.</exception>
+        [XmlIgnore]
         public int HttpStatusCode
         {
             get
             {
+                if (_HttpStatusCode != null) return _HttpStatusCode.Value;
+                if (!String.IsNullOrEmpty(CustomCode)) return 500;
                 switch (Code)
                 {
                     case ErrorCode.AccessDenied:
@@ -362,6 +450,14 @@
                         return 400;
                     case ErrorCode.AuthorizationQueryParametersError:
                         return 400;
+                    case ErrorCode.ConditionalRequestConflict:
+                        return 409;
+                    case ErrorCode.MalformedTrailerError:
+                        return 400;
+                    case ErrorCode.AccessControlListNotSupported:
+                        return 400;
+                    case ErrorCode.NoSuchTagSet:
+                        return 404;
                     case ErrorCode.BadDigest:
                         return 400;
                     case ErrorCode.BucketAlreadyExists:
@@ -532,6 +628,11 @@
                         return 500;
                 }
             }
+            set
+            {
+                if (value < 100 || value > 599) throw new ArgumentOutOfRangeException(nameof(HttpStatusCode));
+                _HttpStatusCode = value;
+            }
         }
 
         #endregion
@@ -540,6 +641,10 @@
 
         private string _Message = null;
         private long? _ActualObjectSize = null;
+        private int? _HttpStatusCode = null;
+
+        private static readonly Dictionary<ErrorCode, string> _NamesByCode = BuildNames();
+        private static readonly Dictionary<string, ErrorCode> _CodesByName = BuildCodes();
 
         #endregion
 
@@ -568,6 +673,24 @@
             VersionId = versionId;
             RequestId = requestId;
             Resource = resource;
+        }
+
+        /// <summary>
+        /// Instantiate an error with an Amazon S3 code that ErrorCode does not list (see CustomCode), for example
+        /// new Error("SlowDown", 503, "Please reduce your request rate.").  A code that ErrorCode lists sets Code instead,
+        /// and the status and message given still apply.
+        /// </summary>
+        /// <param name="code">Error code sent in the Code element.  Cannot be null or empty.</param>
+        /// <param name="httpStatusCode">HTTP status code, 100 to 599.</param>
+        /// <param name="message">Message, or null to send none (for a listed code, null keeps the default message).</param>
+        /// <exception cref="ArgumentNullException">Thrown when code is null or empty.</exception>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when httpStatusCode is outside 100 to 599.</exception>
+        public Error(string code, int httpStatusCode, string message = null)
+        {
+            if (String.IsNullOrEmpty(code)) throw new ArgumentNullException(nameof(code));
+            WireCode = code;
+            HttpStatusCode = httpStatusCode;
+            if (message != null) Message = message;
         }
 
         #endregion
@@ -704,6 +827,51 @@
         /// Helper method for XML serialization.
         /// </summary>
         /// <returns>Boolean.</returns>
+        public bool ShouldSerializeHeader()
+        {
+            return !String.IsNullOrEmpty(Header);
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializeMissingHeaderName()
+        {
+            return !String.IsNullOrEmpty(MissingHeaderName);
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializeAmzExpires()
+        {
+            return !String.IsNullOrEmpty(AmzExpires);
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializeExpires()
+        {
+            return !String.IsNullOrEmpty(Expires);
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializeServerTime()
+        {
+            return !String.IsNullOrEmpty(ServerTime);
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
         public bool ShouldSerializeRequestId()
         {
             return !String.IsNullOrEmpty(RequestId);
@@ -730,6 +898,37 @@
         #endregion
 
         #region Private-Methods
+
+        private static string NameOf(ErrorCode code)
+        {
+            if (_NamesByCode.TryGetValue(code, out string name)) return name;
+            return code.ToString();
+        }
+
+        private static Dictionary<ErrorCode, string> BuildNames()
+        {
+            Dictionary<ErrorCode, string> ret = new Dictionary<ErrorCode, string>();
+            foreach (FieldInfo field in typeof(ErrorCode).GetFields(BindingFlags.Public | BindingFlags.Static))
+            {
+                XmlEnumAttribute attr = field.GetCustomAttribute<XmlEnumAttribute>();
+                ret[(ErrorCode)field.GetValue(null)] = attr != null && !String.IsNullOrEmpty(attr.Name) ? attr.Name : field.Name;
+            }
+
+            return ret;
+        }
+
+        private static Dictionary<string, ErrorCode> BuildCodes()
+        {
+            Dictionary<string, ErrorCode> ret = new Dictionary<string, ErrorCode>(StringComparer.Ordinal);
+            foreach (FieldInfo field in typeof(ErrorCode).GetFields(BindingFlags.Public | BindingFlags.Static))
+            {
+                XmlEnumAttribute attr = field.GetCustomAttribute<XmlEnumAttribute>();
+                string name = attr != null && !String.IsNullOrEmpty(attr.Name) ? attr.Name : field.Name;
+                if (!ret.ContainsKey(name)) ret[name] = (ErrorCode)field.GetValue(null);
+            }
+
+            return ret;
+        }
 
         #endregion
     }

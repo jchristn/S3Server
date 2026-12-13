@@ -153,7 +153,7 @@ Every metric attribute is bounded.
 | `s3server.callback` | `{Service,Bucket,Object}.{Member}`, for example `Object.Read`, `Bucket.Write`, `Object.CompleteMultipartUpload`. 47 values. |
 | `s3server.signature.version` | `v4`, `v2`, `none` |
 | `s3server.lifecycle.event` | `start`, `stop`, `dispose` |
-| `error.type` | The S3 `ErrorCode` name (`NoSuchKey`, `AccessDenied`, `SignatureDoesNotMatch`, `InvalidArgument`, `MalformedXML`, ...), or for an unexpected exception the exception type's full name (`System.IO.IOException`). |
+| `error.type` | The S3 `ErrorCode` name (`NoSuchKey`, `AccessDenied`, `SignatureDoesNotMatch`, `InvalidArgument`, `MalformedXML`, ...), the application's code when the error sets `Error.CustomCode`, or for an unexpected exception the exception type's full name (`System.IO.IOException`). |
 
 `error.type` on `s3server.errors` and `s3server.requests`: when a callback throws an unexpected exception, the exception type is reported rather than the `InternalError` code it is answered with, because the type says what actually broke. When a handled failure is answered with a specific code (for example a body that fails to deserialize, answered with `MalformedXML`), the S3 code is reported and `s3server.stage` shows where it happened (`deserialize`).
 

@@ -426,7 +426,8 @@
         NoSuchLifecycleConfiguration,
 
         /// <summary>
-        /// The TagSet does not exist.
+        /// The TagSet does not exist.  Kept for compatibility: Amazon S3's code is NoSuchTagSet, and an error with this code
+        /// is sent with Code NoSuchTagSet.  Use NoSuchTagSet in new code.
         /// </summary>
         [EnumMember(Value = "NoSuchTagSetError")]
         [XmlEnum(Name = "NoSuchTagSetError")]
@@ -640,6 +641,39 @@
         /// </summary>
         [EnumMember(Value = "AuthorizationQueryParametersError")]
         [XmlEnum(Name = "AuthorizationQueryParametersError")]
-        AuthorizationQueryParametersError
+        AuthorizationQueryParametersError,
+
+        /// <summary>
+        /// A conflicting operation occurred against the resource while a conditional request was in progress (for example
+        /// two conditional writes of the same key).  Maps to HTTP 409.  Amazon S3 asks PutObject callers to retry, and
+        /// multipart callers to start a new upload.
+        /// </summary>
+        [EnumMember(Value = "ConditionalRequestConflict")]
+        [XmlEnum(Name = "ConditionalRequestConflict")]
+        ConditionalRequestConflict,
+
+        /// <summary>
+        /// The trailing headers of an aws-chunked body were not well formed, or a trailer named in x-amz-trailer is missing.
+        /// Maps to HTTP 400.
+        /// </summary>
+        [EnumMember(Value = "MalformedTrailerError")]
+        [XmlEnum(Name = "MalformedTrailerError")]
+        MalformedTrailerError,
+
+        /// <summary>
+        /// The bucket does not allow ACLs (its ownership controls are BucketOwnerEnforced) and the request sets or changes
+        /// one.  Maps to HTTP 400.
+        /// </summary>
+        [EnumMember(Value = "AccessControlListNotSupported")]
+        [XmlEnum(Name = "AccessControlListNotSupported")]
+        AccessControlListNotSupported,
+
+        /// <summary>
+        /// The bucket or object has no tag set.  Maps to HTTP 404.  This is the code Amazon S3 sends; NoSuchTagSetError
+        /// is kept for compatibility and is sent as NoSuchTagSet.
+        /// </summary>
+        [EnumMember(Value = "NoSuchTagSet")]
+        [XmlEnum(Name = "NoSuchTagSet")]
+        NoSuchTagSet
     }
 }

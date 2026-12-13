@@ -293,6 +293,24 @@
         /// </summary>
         [EnumMember(Value = "ObjectPost")]
         ObjectPost,
+        /// <summary>
+        /// Read a bucket's lifecycle configuration (GetBucketLifecycleConfiguration, GET /bucket?lifecycle).
+        /// Routed to Bucket.ReadLifecycle.
+        /// </summary>
+        [EnumMember(Value = "BucketReadLifecycle")]
+        BucketReadLifecycle,
+        /// <summary>
+        /// Write a bucket's lifecycle configuration (PutBucketLifecycleConfiguration, PUT /bucket?lifecycle).
+        /// Routed to Bucket.WriteLifecycle.
+        /// </summary>
+        [EnumMember(Value = "BucketWriteLifecycle")]
+        BucketWriteLifecycle,
+        /// <summary>
+        /// Delete a bucket's lifecycle configuration (DeleteBucketLifecycle, DELETE /bucket?lifecycle).
+        /// Routed to Bucket.DeleteLifecycle.
+        /// </summary>
+        [EnumMember(Value = "BucketDeleteLifecycle")]
+        BucketDeleteLifecycle,
 
         #endregion
     }

@@ -159,7 +159,7 @@ namespace Test.Shared.Tests
             {
                 new[] { "DELETE", "/test-bucket?cors", "Bucket.Delete" },
                 new[] { "GET", "/test-bucket?cors", "Bucket.Read" },
-                new[] { "PUT", "/test-bucket?lifecycle", "Bucket.Write" },
+                new[] { "PUT", "/test-bucket?replication", "Bucket.Write" },
                 new[] { "DELETE", "/test-bucket?policy", "Bucket.Delete" },
                 new[] { "GET", "/test-bucket?encryption", "Bucket.Read" },
                 new[] { "DELETE", "/test-bucket/key.txt?cors", "Object.Delete" },

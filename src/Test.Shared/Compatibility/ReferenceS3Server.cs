@@ -80,6 +80,7 @@ namespace Test.Shared.Compatibility
                 settings.Webserver.Ssl.Enable = false;
                 settings.EnableSignatures = enableSignatures;
                 settings.Logger = logger;
+                settings.RejectChunkedTransferEncoding = true; // Amazon S3 answers plain chunked uploads 501 NotImplemented.
 
                 Server = new S3Server(settings);
                 Server.Service.GetSecretKey = (ctx) => ctx.Request.AccessKey == AccessKey ? SecretKey : null;

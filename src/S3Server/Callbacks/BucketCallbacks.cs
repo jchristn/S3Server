@@ -103,7 +103,10 @@
         /// Write an ACL to a bucket, deleting the previous ACL.
         /// The AccessControlPolicy argument is null when the request has no body, which is the case for canned ACLs
         /// (the x-amz-acl header) and explicit grant headers (x-amz-grant-*); read those from ctx.Request.RetrieveHeaderValue.
-        /// A body that is present but not valid XML is rejected with MalformedXML before this callback is invoked.
+        /// The body may be sent aws-chunked; S3Server decodes it.  Before this callback runs, S3Server answers as Amazon S3
+        /// does: a body that is present but not a valid AccessControlPolicy is 400 MalformedACLError; no body, no x-amz-acl,
+        /// and no x-amz-grant-* header is 400 MissingSecurityHeader (MissingHeaderName x-amz-acl); x-amz-acl together with
+        /// an x-amz-grant-* header is 400 InvalidRequest; either header together with a body is 400 UnexpectedContent.
         /// </summary>
         public Func<S3Context, AccessControlPolicy, Task> WriteAcl { get; set; } = null;
 
@@ -133,6 +136,31 @@
         /// with MalformedXML before this callback is invoked, as Amazon S3 does.
         /// </summary>
         public Func<S3Context, OwnershipControls, Task> WriteOwnershipControls { get; set; } = null;
+
+        /// <summary>
+        /// Get a bucket's lifecycle configuration (GetBucketLifecycleConfiguration, GET /bucket?lifecycle).  Answered with 200
+        /// and the XML, and the x-amz-transition-default-minimum-object-size header when
+        /// LifecycleConfiguration.TransitionDefaultMinimumObjectSize is set.  Return null, or throw S3Exception with
+        /// ErrorCode.NoSuchLifecycleConfiguration, when the bucket has none: S3Server answers 404 NoSuchLifecycleConfiguration
+        /// with BucketName, as Amazon S3 does.
+        /// </summary>
+        public Func<S3Context, Task<LifecycleConfiguration>> ReadLifecycle { get; set; } = null;
+
+        /// <summary>
+        /// Set a bucket's lifecycle configuration (PutBucketLifecycleConfiguration, PUT /bucket?lifecycle), replacing the
+        /// previous one.  Answered with 200 and the x-amz-transition-default-minimum-object-size header.  Before this callback
+        /// runs, S3Server refuses an empty body (400 MissingRequestBodyError), a body that is not a LifecycleConfiguration
+        /// document (400 MalformedXML), a configuration LifecycleConfiguration.Validate rejects, and an
+        /// x-amz-transition-default-minimum-object-size other than all_storage_classes_128K or varies_by_storage_class
+        /// (400 InvalidRequest).  The body may be sent aws-chunked.  S3Server does not apply the rules; the application does.
+        /// </summary>
+        public Func<S3Context, LifecycleConfiguration, Task> WriteLifecycle { get; set; } = null;
+
+        /// <summary>
+        /// Delete a bucket's lifecycle configuration (DeleteBucketLifecycle, DELETE /bucket?lifecycle).  Answered with 204,
+        /// also when the bucket has none, as Amazon S3 does.
+        /// </summary>
+        public Func<S3Context, Task> DeleteLifecycle { get; set; } = null;
 
         #endregion
 

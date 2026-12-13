@@ -18,7 +18,8 @@
             "LastModified",
             "Initiated",
             "CreationDate",
-            "RetainUntilDate"
+            "RetainUntilDate",
+            "Date"
         };
 
         // Listing values Amazon S3 URL-encodes when the request specifies encoding-type=url.

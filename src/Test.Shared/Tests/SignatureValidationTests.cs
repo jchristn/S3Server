@@ -693,7 +693,55 @@ namespace Test.Shared.Tests
             {
                 string url = CreateV4PresignedUrl(server, "GET", "presigned-expired.txt", null, DateTime.UtcNow.AddMinutes(-10), 60);
                 string body = await AssertPresignedError(server, url, HttpStatusCode.Forbidden, "AccessDenied", ct).ConfigureAwait(false);
-                AssertHelper.StringContains(body, "Request has expired", "expired message");
+                AssertHelper.StringContains(body, "<Message>Request has expired</Message><X-Amz-Expires>60</X-Amz-Expires><Expires>", "Amazon S3's message and X-Amz-Expires");
+                AssertHelper.StringContains(body, "</Expires><ServerTime>", "ServerTime");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET with an Authorization header is 400 InvalidArgument (one auth mechanism)", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-mixed.txt", null, DateTime.UtcNow, 300);
+                string authorization = "AWS4-HMAC-SHA256 Credential=" + server.AccessKey + "/20260101/us-west-1/s3/aws4_request, SignedHeaders=host, Signature=" + new string('0', 64);
+                int readsBefore = server.ObjectReadCount;
+                using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, url))
+                {
+                    request.Headers.TryAddWithoutValidation("Authorization", authorization);
+                    HttpResponseMessage response = await server.HttpClient.SendAsync(request, ct).ConfigureAwait(false);
+                    string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    AssertHelper.StatusCodeEquals(HttpStatusCode.BadRequest, response, "status");
+                    AssertHelper.StringContains(body, "<Code>InvalidArgument</Code><Message>Only one auth mechanism allowed; only the X-Amz-Algorithm query parameter, Signature query string parameter or the Authorization header should be specified</Message>", "code and message");
+                    AssertHelper.StringContains(body, "<ArgumentName>Authorization</ArgumentName><ArgumentValue>" + authorization + "</ArgumentValue>", "argument");
+                    AssertHelper.AreEqual(readsBefore, server.ObjectReadCount, "object read callback not invoked");
+                }
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET with credential service s4 returns AuthorizationQueryParametersError", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-service.txt", null, DateTime.UtcNow, 300, service: "s4");
+                string body = await AssertPresignedError(server, url, HttpStatusCode.BadRequest, "AuthorizationQueryParametersError", ct).ConfigureAwait(false);
+                AssertHelper.StringContains(body, "incorrect service \"s4\". This endpoint belongs to \"s3\".", "message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET with a credential not ending in aws4_request returns AuthorizationQueryParametersError", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-terminal.txt", null, DateTime.UtcNow, 300, terminal: "aws4_reqest");
+                string body = await AssertPresignedError(server, url, HttpStatusCode.BadRequest, "AuthorizationQueryParametersError", ct).ConfigureAwait(false);
+                AssertHelper.StringContains(body, "incorrect terminal \"aws4_reqest\". This endpoint uses \"aws4_request\".", "message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET whose credential date is not X-Amz-Date's returns AuthorizationQueryParametersError", async (ct) =>
+            {
+                DateTime now = DateTime.UtcNow;
+                string otherDay = now.AddDays(-1).ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture);
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-scopedate.txt", null, now, 300, scopeDateOverride: otherDay);
+                string body = await AssertPresignedError(server, url, HttpStatusCode.BadRequest, "AuthorizationQueryParametersError", ct).ConfigureAwait(false);
+                AssertHelper.StringContains(body, "Invalid credential date \"" + otherDay + "\". This date is not the same as X-Amz-Date: \"" + now.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) + "\".", "message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V4 presigned GET with a malformed credential date returns AuthorizationQueryParametersError", async (ct) =>
+            {
+                string url = CreateV4PresignedUrl(server, "GET", "presigned-baddate.txt", null, DateTime.UtcNow, 300, scopeDateOverride: "2026-01-01");
+                string body = await AssertPresignedError(server, url, HttpStatusCode.BadRequest, "AuthorizationQueryParametersError", ct).ConfigureAwait(false);
+                AssertHelper.StringContains(body, "incorrect date format", "message");
             }, token).ConfigureAwait(false);
 
             await runner.RunTestAsync("V4 presigned GET dated in the future returns AccessDenied", async (ct) =>
@@ -746,14 +794,17 @@ namespace Test.Shared.Tests
             DateTime signedUtc,
             int expiresSeconds,
             string accessKey = null,
-            string secretKey = null)
+            string secretKey = null,
+            string service = "s3",
+            string terminal = "aws4_request",
+            string scopeDateOverride = null)
         {
             accessKey = accessKey ?? server.AccessKey;
             secretKey = secretKey ?? server.SecretKey;
             string region = "us-west-1";
             string amzDate = signedUtc.ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture);
-            string scopeDate = amzDate.Substring(0, 8);
-            string scope = scopeDate + "/" + region + "/s3/aws4_request";
+            string scopeDate = scopeDateOverride ?? amzDate.Substring(0, 8);
+            string scope = scopeDate + "/" + region + "/" + service + "/" + terminal;
             string path = "/" + server.Bucket + "/" + UriEncode(key, false);
             string host = server.Hostname + ":" + server.Port;
 
@@ -775,8 +826,8 @@ namespace Test.Shared.Tests
 
             byte[] signingKey = Hmac(Encoding.UTF8.GetBytes("AWS4" + secretKey), scopeDate);
             signingKey = Hmac(signingKey, region);
-            signingKey = Hmac(signingKey, "s3");
-            signingKey = Hmac(signingKey, "aws4_request");
+            signingKey = Hmac(signingKey, service);
+            signingKey = Hmac(signingKey, terminal);
             string signature = Hex(Hmac(signingKey, stringToSign));
 
             return server.BaseUrl + path + "?" + canonicalQuery + "&X-Amz-Signature=" + signature;

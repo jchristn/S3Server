@@ -140,6 +140,50 @@ namespace Test.Shared.Compatibility
         }
 
         /// <summary>
+        /// Build a Signature Version 4 presigned URL (query authentication, UNSIGNED-PAYLOAD, host signed).  The service,
+        /// terminal, and scope date can be changed to build the malformed credentials Amazon S3 refuses.
+        /// </summary>
+        /// <param name="method">HTTP method.</param>
+        /// <param name="url">URL with the encoded path and no query.</param>
+        /// <param name="accessKey">Access key.</param>
+        /// <param name="secretKey">Secret key.</param>
+        /// <param name="region">Region.</param>
+        /// <param name="now">Signing time (UTC); X-Amz-Date.</param>
+        /// <param name="expiresSeconds">X-Amz-Expires.</param>
+        /// <param name="service">Credential scope service; Amazon S3 requires s3.</param>
+        /// <param name="terminal">Credential scope terminal; Amazon S3 requires aws4_request.</param>
+        /// <param name="scopeDate">Credential scope date, or null for the date of now.</param>
+        /// <returns>Presigned URL.</returns>
+        public static string Presign(string method, string url, string accessKey, string secretKey, string region, DateTime now, int expiresSeconds,
+            string service = "s3", string terminal = "aws4_request", string scopeDate = null)
+        {
+            Uri uri = new Uri(url);
+            string amzDate = now.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+            string date = scopeDate ?? now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+            string scope = date + "/" + region + "/" + service + "/" + terminal;
+
+            List<KeyValuePair<string, string>> query = new List<KeyValuePair<string, string>>
+            {
+                new KeyValuePair<string, string>("X-Amz-Algorithm", "AWS4-HMAC-SHA256"),
+                new KeyValuePair<string, string>("X-Amz-Credential", accessKey + "/" + scope),
+                new KeyValuePair<string, string>("X-Amz-Date", amzDate),
+                new KeyValuePair<string, string>("X-Amz-Expires", expiresSeconds.ToString(CultureInfo.InvariantCulture)),
+                new KeyValuePair<string, string>("X-Amz-SignedHeaders", "host")
+            };
+
+            string canonicalQuery = CanonicalQuery(query);
+            string host = uri.IsDefaultPort ? uri.Host : uri.Authority;
+            string canonicalRequest = method + "\n" + uri.AbsolutePath + "\n" + canonicalQuery + "\nhost:" + host + "\n\nhost\nUNSIGNED-PAYLOAD";
+            string stringToSign = "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(canonicalRequest)));
+
+            byte[] key = Hmac(Encoding.UTF8.GetBytes("AWS4" + secretKey), date);
+            key = Hmac(key, region);
+            key = Hmac(key, service);
+            key = Hmac(key, terminal);
+            return uri.GetLeftPart(UriPartial.Path) + "?" + canonicalQuery + "&X-Amz-Signature=" + Hex(Hmac(key, stringToSign));
+        }
+
+        /// <summary>
         /// Sign a browser-based POST upload policy with Signature Version 4.
         /// </summary>
         /// <param name="base64Policy">Base64 policy.</param>

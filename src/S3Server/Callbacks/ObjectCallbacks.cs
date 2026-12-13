@@ -148,7 +148,10 @@
         /// Write an object's access control list, replacing the previous ACL.
         /// The AccessControlPolicy argument is null when the request has no body, which is the case for canned ACLs
         /// (the x-amz-acl header) and explicit grant headers (x-amz-grant-*); read those from ctx.Request.RetrieveHeaderValue.
-        /// A body that is present but not valid XML is rejected with MalformedXML before this callback is invoked.
+        /// The body may be sent aws-chunked; S3Server decodes it.  Before this callback runs, S3Server answers as Amazon S3
+        /// does: a body that is present but not a valid AccessControlPolicy is 400 MalformedACLError; no body, no x-amz-acl,
+        /// and no x-amz-grant-* header is 400 MissingSecurityHeader (MissingHeaderName x-amz-acl); x-amz-acl together with
+        /// an x-amz-grant-* header is 400 InvalidRequest; either header together with a body is 400 UnexpectedContent.
         /// </summary>
         public Func<S3Context, AccessControlPolicy, Task> WriteAcl { get; set; } = null;
 
