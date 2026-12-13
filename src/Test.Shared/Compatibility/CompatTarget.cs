@@ -264,8 +264,10 @@ namespace Test.Shared.Compatibility
         /// <param name="file">File content.</param>
         /// <param name="sign">True to add a signed policy.</param>
         /// <param name="token">Cancellation token.</param>
+        /// <param name="service">Service named in the x-amz-credential scope.</param>
+        /// <param name="extraConditions">Further policy conditions, as JSON (for example a content-length-range).</param>
         /// <returns>Response.</returns>
-        public async Task<CompatResponse> PostFormAsync(List<KeyValuePair<string, string>> fields, string fileName, byte[] file, bool sign, CancellationToken token = default)
+        public async Task<CompatResponse> PostFormAsync(List<KeyValuePair<string, string>> fields, string fileName, byte[] file, bool sign, CancellationToken token = default, string service = "s3", IEnumerable<string> extraConditions = null)
         {
             List<KeyValuePair<string, string>> all = new List<KeyValuePair<string, string>>(fields ?? new List<KeyValuePair<string, string>>());
 
@@ -273,7 +275,7 @@ namespace Test.Shared.Compatibility
             {
                 DateTime now = DateTime.UtcNow;
                 string date = now.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture);
-                string credential = _AccessKey + "/" + date + "/" + Region + "/s3/aws4_request";
+                string credential = _AccessKey + "/" + date + "/" + Region + "/" + service + "/aws4_request";
                 string amzDate = now.ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture);
                 all.Add(new KeyValuePair<string, string>("x-amz-algorithm", "AWS4-HMAC-SHA256"));
                 all.Add(new KeyValuePair<string, string>("x-amz-credential", credential));
@@ -282,6 +284,7 @@ namespace Test.Shared.Compatibility
                 List<string> conditions = new List<string> { "{\"bucket\": \"" + Bucket + "\"}" };
                 foreach (KeyValuePair<string, string> f in all)
                     conditions.Add("[\"eq\", \"$" + f.Key + "\", \"" + f.Value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"]");
+                if (extraConditions != null) conditions.AddRange(extraConditions);
 
                 string json = "{\"expiration\": \"" + now.AddHours(1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture)
                     + "\", \"conditions\": [" + String.Join(", ", conditions) + "]}";

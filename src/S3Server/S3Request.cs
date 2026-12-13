@@ -61,7 +61,13 @@
         /// Indicates if the entity body is <c>aws-chunked</c>: the Content-Encoding header contains <c>aws-chunked</c>, or
         /// x-amz-content-sha256 starts with <c>STREAMING-</c>.  S3Server does not decode or verify aws-chunked framing in
         /// Data; read the frames with ReadChunk (which also fills Trailers), or decode Data yourself.  DataAsBytes and
-        /// DataAsString return the decoded payload (and fill Trailers).  Chunk signatures are not verified.  Default is false.
+        /// DataAsString return the decoded payload (and fill Trailers).  Default is false.
+        /// S3Server verifies the seed signature (the Authorization header) of a STREAMING-AWS4-HMAC-SHA256-PAYLOAD[-TRAILER]
+        /// request, but it does not verify chunk signatures (chunk-signature=...), the trailer signature
+        /// (x-amz-trailer-signature), or trailing checksums anywhere: not in ReadChunk, DataAsBytes, or DataAsString, and so
+        /// not for the XML bodies S3Server decodes before a callback (ACL, ownership controls, lifecycle, tagging,
+        /// DeleteObjects, versioning, and the others).  An application that needs them verified must check each chunk's
+        /// signature itself (Chunk.Metadata from ReadChunk, Trailers after the final chunk).
         /// </summary>
         public bool AwsChunked { get; private set; } = false;
 
@@ -312,6 +318,18 @@
         /// Content MD5 hash from request headers.
         /// </summary>
         public string ContentMd5 { get; set; } = null;
+
+        /// <summary>
+        /// Checksum algorithm from the x-amz-checksum-algorithm request header (for example CRC64NVME on
+        /// CreateMultipartUpload), or null.
+        /// </summary>
+        public string ChecksumAlgorithm { get; set; } = null;
+
+        /// <summary>
+        /// Checksum type from the x-amz-checksum-type request header, COMPOSITE or FULL_OBJECT (CreateMultipartUpload
+        /// and CompleteMultipartUpload), or null.
+        /// </summary>
+        public string ChecksumType { get; set; } = null;
 
         /// <summary>
         /// Content SHA256 hash from request headers.
@@ -844,7 +862,8 @@
         /// Both chunk layers are removed: the HTTP framing of a <c>Transfer-Encoding: chunked</c> request, and the
         /// aws-chunked framing of a streaming-signature body (AwsChunked), whose trailing headers are added to Trailers.
         /// S3Server reads XML request bodies (ACLs, ownership controls, tagging, lifecycle, and the others) this way, so a
-        /// client may send any of them aws-chunked.  Do not mix with reading Data or ReadChunk.
+        /// client may send any of them aws-chunked.  Chunk signatures, the trailer signature, and trailing checksums are
+        /// not verified (see AwsChunked).  Do not mix with reading Data or ReadChunk.
         /// </summary>
         /// <exception cref="S3Exception">The aws-chunked framing is malformed or ends early (IncompleteBody).</exception>
         [JsonIgnore]
@@ -1049,6 +1068,7 @@
         /// ';' (for example <c>chunk-signature=...</c>), and after the final frame Trailers holds the trailing headers.
         /// Otherwise, for a <c>Transfer-Encoding: chunked</c> body, this is the next HTTP chunk.
         /// Continue until Chunk.IsFinal is true.  Do not mix with reading Data.  Not thread-safe.
+        /// S3Server does not verify chunk signatures, the trailer signature, or trailing checksums (see AwsChunked).
         /// </summary>
         /// <returns>Chunk.</returns>
         /// <exception cref="IOException">The body ended or its framing broke before the final chunk.</exception>
@@ -1658,6 +1678,8 @@
                 CopySourceIfUnmodifiedSince = ConditionalHeaderParser.ParseHttpDate(RetrieveHeaderValueIfExists("x-amz-copy-source-if-unmodified-since"));
 
                 if (HeaderExists("content-md5")) ContentMd5 = RetrieveHeaderValue("content-md5");
+                if (HeaderExists("x-amz-checksum-algorithm")) ChecksumAlgorithm = RetrieveHeaderValue("x-amz-checksum-algorithm");
+                if (HeaderExists("x-amz-checksum-type")) ChecksumType = RetrieveHeaderValue("x-amz-checksum-type");
                 if (HeaderExists("content-type")) ContentType = RetrieveHeaderValue("content-type");
                 if (HeaderExists("host")) Host = RetrieveHeaderValue("host");
 

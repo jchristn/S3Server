@@ -317,7 +317,7 @@
                 && !condition.Operator.Equals("starts-with", StringComparison.OrdinalIgnoreCase)
                 && !condition.Operator.Equals("content-length-range", StringComparison.OrdinalIgnoreCase))
             {
-                throw Invalid("Invalid Policy: Invalid Simple-Condition: unknown operation '" + condition.Operator + "'.");
+                throw Invalid("Invalid Policy: Invalid Condition: unknown operation '" + condition.Operator + "'.");
             }
 
             if (condition.Operator.Equals("content-length-range", StringComparison.OrdinalIgnoreCase))

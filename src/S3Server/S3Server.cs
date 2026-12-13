@@ -780,6 +780,16 @@
                             {
                                 try
                                 {
+                                    // Amazon S3 answers a well-formed configuration with no Status with
+                                    // IllegalVersioningConfigurationException, and a Status or MfaDelete value other than
+                                    // Enabled or Suspended (Enabled or Disabled for MfaDelete) with MalformedXML.
+                                    if (!HasVersioningStatus(s3ctx.Request.DataAsString))
+                                    {
+                                        Error noStatus = new Error(ErrorCode.IllegalVersioningConfigurationException);
+                                        noStatus.Message = "The Versioning element must be specified";
+                                        throw new S3Exception(noStatus);
+                                    }
+
                                     versionConfig = SerializationHelper.DeserializeXml<VersioningConfiguration>(s3ctx.Request.DataAsString);
                                 }
                                 catch (InvalidOperationException ioe)
@@ -866,6 +876,10 @@
                             if (Object.CreateMultipartUpload != null)
                             {
                                 initiateMultipart = await InvokeCallbackAsync(s3ctx, "Object.CreateMultipartUpload", () => Object.CreateMultipartUpload(s3ctx)).ConfigureAwait(false);
+                                if (initiateMultipart != null && !String.IsNullOrEmpty(initiateMultipart.ChecksumAlgorithm))
+                                    s3ctx.Response.Headers.Add(Constants.HeaderChecksumAlgorithm, initiateMultipart.ChecksumAlgorithm);
+                                if (initiateMultipart != null && !String.IsNullOrEmpty(initiateMultipart.ChecksumType))
+                                    s3ctx.Response.Headers.Add(Constants.HeaderChecksumType, initiateMultipart.ChecksumType);
                                 s3ctx.Response.StatusCode = 200;
                                 s3ctx.Response.ContentType = Constants.ContentTypeXml;
                                 await s3ctx.Response.Send(SerializationHelper.SerializeXml(initiateMultipart)).ConfigureAwait(false);
@@ -1297,6 +1311,8 @@
                                 if (effectiveContentLength > _Settings.OperationLimits.MaxPutObjectSize)
                                 {
                                     error = new Error(ErrorCode.EntityTooLarge);
+                                    error.ProposedSize = effectiveContentLength;
+                                    error.MaxSizeAllowed = _Settings.OperationLimits.MaxPutObjectSize;
                                     await s3ctx.Response.Send(error).ConfigureAwait(false);
                                     return;
                                 }
@@ -2247,8 +2263,10 @@
             if (!IsValidRegionName(region))
                 throw fail("Error parsing the X-Amz-Credential parameter; the region \"" + region + "\" is not a valid region name.");
 
+            // Amazon S3 words a POST form's wrong service without the "Error parsing the X-Amz-Credential parameter;"
+            // prefix it gives a presigned URL's.
             if (!String.Equals(service, "s3", StringComparison.Ordinal))
-                throw fail("Error parsing the X-Amz-Credential parameter; incorrect service \"" + service + "\". This endpoint belongs to \"s3\".");
+                throw fail((post ? "" : "Error parsing the X-Amz-Credential parameter; ") + "incorrect service \"" + service + "\". This endpoint belongs to \"s3\".");
 
             if (!String.Equals(terminal, "aws4_request", StringComparison.Ordinal))
                 throw fail("Error parsing the X-Amz-Credential parameter; incorrect terminal \"" + terminal + "\". This endpoint uses \"aws4_request\".");
@@ -2276,6 +2294,39 @@
                 throw PresignedParameterError("Invalid credential date \"" + scopeDate + "\". This date is not the same as " + dateName + ": \"" + amzDate.Substring(0, 8) + "\".");
 
             return signedUtc;
+        }
+
+        /// <summary>
+        /// Whether a well-formed VersioningConfiguration body has a Status element.  True for a body that is not
+        /// well-formed XML or has another root element, so deserializing it reports MalformedXML.
+        /// </summary>
+        internal static bool HasVersioningStatus(string xml)
+        {
+            if (String.IsNullOrWhiteSpace(xml)) return true;
+
+            try
+            {
+                System.Xml.XmlReaderSettings settings = new System.Xml.XmlReaderSettings();
+                settings.DtdProcessing = System.Xml.DtdProcessing.Prohibit;
+                settings.XmlResolver = null;
+
+                using (System.IO.StringReader sr = new System.IO.StringReader(xml.TrimStart('\uFEFF')))
+                using (System.Xml.XmlReader reader = System.Xml.XmlReader.Create(sr, settings))
+                {
+                    System.Xml.Linq.XDocument doc = System.Xml.Linq.XDocument.Load(reader);
+                    if (doc.Root == null || doc.Root.Name.LocalName != "VersioningConfiguration") return true;
+                    foreach (System.Xml.Linq.XElement child in doc.Root.Elements())
+                    {
+                        if (child.Name.LocalName == "Status") return true;
+                    }
+
+                    return false;
+                }
+            }
+            catch (System.Xml.XmlException)
+            {
+                return true;
+            }
         }
 
         private static bool IsValidRegionName(string region)

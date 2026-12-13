@@ -318,7 +318,7 @@ namespace Test.Shared.Tests
                 {
                     PostResult r = await s.PostAsync(new Form().Field("key", "k").File("file", "f", null, new byte[5000]), ct).ConfigureAwait(false);
                     AssertHelper.AreEqual(400, r.Status, "status");
-                    AssertHelper.StringContains(r.Body, "<Code>EntityTooLarge</Code>", "code");
+                    AssertHelper.StringContains(r.Body, "<Code>EntityTooLarge</Code><Message>Your proposed upload exceeds the maximum allowed size</Message><MaxSizeAllowed>1024</MaxSizeAllowed>", "code, message, and limit");
                 }
             }, token).ConfigureAwait(false);
 
@@ -404,6 +404,8 @@ namespace Test.Shared.Tests
                         AssertHelper.StringContains(r.Body, "<Code>InvalidArgument</Code>", "code");
                         AssertHelper.StringContains(System.Net.WebUtility.HtmlDecode(r.Body), message, "message");
                         AssertHelper.StringContains(r.Body, "<ArgumentName>" + argument + "</ArgumentName>", "argument name");
+                        if (message.StartsWith("incorrect service", StringComparison.Ordinal))
+                            AssertHelper.StringContains(System.Net.WebUtility.HtmlDecode(r.Body), "<Message>" + message + "</Message>", "exact message, without the presigned-URL prefix");
                         AssertHelper.IsFalse(s.Called, "callback not invoked");
                     }
                 }, token).ConfigureAwait(false);
@@ -502,7 +504,7 @@ namespace Test.Shared.Tests
                 new[] { "%%%not base64", "Invalid Policy: invalid Base64 encoding." },
                 new[] { Policy("not json"), "Invalid Policy: Invalid JSON." },
                 new[] { Policy("{\"conditions\": []}"), "Invalid Policy: Policy missing expiration." },
-                new[] { Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [[\"sounds-like\", \"$key\", \"k\"]]}"), "Invalid Policy: Invalid Simple-Condition: unknown operation 'sounds-like'." },
+                new[] { Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [[\"sounds-like\", \"$key\", \"k\"]]}"), "Invalid Policy: Invalid Condition: unknown operation 'sounds-like'." },
                 new[] { Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [{\"acl\": \"private\", \"bucket\": \"test-bucket\"}]}"), "Invalid Policy: Invalid Simple-Condition: Simple-Conditions must have exactly one property specified." },
                 new[] { Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [{}]}"), "Invalid Policy: Invalid Simple-Condition: Simple-Conditions must have exactly one property specified." }
             })
@@ -557,6 +559,12 @@ namespace Test.Shared.Tests
                 PostPolicy policy = PostPolicy.Parse(Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [[\"content-length-range\", 10, 100]]}"));
                 AssertHelper.AreEqual(ErrorCode.EntityTooSmall, policy.Evaluate(Fields(), "b", 5).Code, "too small");
                 AssertHelper.AreEqual(ErrorCode.EntityTooLarge, policy.Evaluate(Fields(), "b", 500).Code, "too large");
+                AssertHelper.AreEqual(500L, policy.Evaluate(Fields(), "b", 500).ProposedSize, "too large ProposedSize");
+                AssertHelper.AreEqual(100L, policy.Evaluate(Fields(), "b", 500).MaxSizeAllowed, "too large MaxSizeAllowed");
+                AssertHelper.AreEqual("Your proposed upload exceeds the maximum allowed size", policy.Evaluate(Fields(), "b", 500).Message, "too large message");
+                AssertHelper.AreEqual(5L, policy.Evaluate(Fields(), "b", 5).ProposedSize, "too small ProposedSize");
+                AssertHelper.AreEqual(10L, policy.Evaluate(Fields(), "b", 5).MinSizeAllowed, "too small MinSizeAllowed");
+                AssertHelper.AreEqual("Your proposed upload is smaller than the minimum allowed size", policy.Evaluate(Fields(), "b", 5).Message, "too small message");
                 AssertHelper.IsNull(policy.Evaluate(Fields(), "b", 50), "in range");
                 AssertHelper.IsNull(policy.Evaluate(Fields(), "b", null), "unknown length skips the check");
                 await Task.CompletedTask.ConfigureAwait(false);
@@ -614,9 +622,10 @@ namespace Test.Shared.Tests
 
             foreach (object[] c in new object[][]
             {
-                new object[] { 20, 400, "EntityTooLarge", "<MaxSizeAllowed>10</MaxSizeAllowed>" },
-                new object[] { 2, 400, "EntityTooSmall", "<ProposedSize>2</ProposedSize><MinSizeAllowed>5</MinSizeAllowed>" },
-                new object[] { 0, 400, "EntityTooSmall", "<ProposedSize>0</ProposedSize><MinSizeAllowed>5</MinSizeAllowed>" },
+                new object[] { 20, 400, "EntityTooLarge", "<Message>Your proposed upload exceeds the maximum allowed size</Message><ProposedSize>20</ProposedSize><MaxSizeAllowed>10</MaxSizeAllowed>" },
+                new object[] { 100000, 400, "EntityTooLarge", "<Message>Your proposed upload exceeds the maximum allowed size</Message><ProposedSize>100000</ProposedSize><MaxSizeAllowed>10</MaxSizeAllowed>" },
+                new object[] { 2, 400, "EntityTooSmall", "<Message>Your proposed upload is smaller than the minimum allowed size</Message><ProposedSize>2</ProposedSize><MinSizeAllowed>5</MinSizeAllowed>" },
+                new object[] { 0, 400, "EntityTooSmall", "<Message>Your proposed upload is smaller than the minimum allowed size</Message><ProposedSize>0</ProposedSize><MinSizeAllowed>5</MinSizeAllowed>" },
                 new object[] { 7, 204, null, null }
             })
             {
@@ -650,7 +659,33 @@ namespace Test.Shared.Tests
                     PostResult r = await s.PostAsync(form, ct).ConfigureAwait(false);
                     AssertHelper.AreEqual(400, r.Status, "status: " + r.Body);
                     AssertHelper.StringContains(r.Body, "<Code>EntityTooLarge</Code>", "the tightest maximum applies");
-                    AssertHelper.StringContains(r.Body, "<MaxSizeAllowed>3</MaxSizeAllowed>", "maximum");
+                    AssertHelper.StringContains(r.Body, "<ProposedSize>4</ProposedSize><MaxSizeAllowed>3</MaxSizeAllowed>", "size and maximum");
+                }
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("POST file over content-length-range and over MaxPutObjectSize is EntityTooLarge without ProposedSize", async (ct) =>
+            {
+                // S3Server counts the rest of an oversized file only up to MaxPutObjectSize, the most it reads for a file.
+                using (PostServer s = new PostServer(maxPutObjectSize: 1024))
+                {
+                    string policy = Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [[\"content-length-range\", 0, 10]]}");
+                    Form form = new Form().Field("key", "big.bin").Field("policy", policy).File("file", "f.bin", null, new byte[5000]);
+                    PostResult r = await s.PostAsync(form, ct).ConfigureAwait(false);
+                    AssertHelper.AreEqual(400, r.Status, "status: " + r.Body);
+                    AssertHelper.StringContains(r.Body, "<Code>EntityTooLarge</Code><Message>Your proposed upload exceeds the maximum allowed size</Message><MaxSizeAllowed>10</MaxSizeAllowed>", "policy maximum, no ProposedSize");
+                }
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("POST file over content-length-range is counted and the callback sees EntityTooLarge with ProposedSize", async (ct) =>
+            {
+                using (PostServer s = new PostServer())
+                {
+                    string policy = Policy("{\"expiration\": \"2036-01-01T00:00:00Z\", \"conditions\": [[\"content-length-range\", 1, 100]]}");
+                    Form form = new Form().Field("key", "counted.bin").Field("policy", policy).File("file", "f.bin", null, new byte[70000]);
+                    PostResult r = await s.PostAsync(form, ct).ConfigureAwait(false);
+                    AssertHelper.AreEqual(400, r.Status, "status: " + r.Body);
+                    AssertHelper.StringContains(r.Body, "<ProposedSize>70000</ProposedSize><MaxSizeAllowed>100</MaxSizeAllowed>", "the whole file is counted");
+                    AssertHelper.IsTrue(s.Called, "callback invoked");
                 }
             }, token).ConfigureAwait(false);
 

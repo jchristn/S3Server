@@ -90,14 +90,14 @@
         CrossLocationLoggingProhibited,
 
         /// <summary>
-        /// Your proposed upload is smaller than the minimum allowed object size.
+        /// Your proposed upload is smaller than the minimum allowed size
         /// </summary>
         [EnumMember(Value = "EntityTooSmall")]
         [XmlEnum(Name = "EntityTooSmall")]
         EntityTooSmall,
 
         /// <summary>
-        /// Your proposed upload exceeds the maximum allowed object size.
+        /// Your proposed upload exceeds the maximum allowed size
         /// </summary>
         [EnumMember(Value = "EntityTooLarge")]
         [XmlEnum(Name = "EntityTooLarge")]

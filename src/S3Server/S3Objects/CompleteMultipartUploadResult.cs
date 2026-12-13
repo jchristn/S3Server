@@ -31,30 +31,6 @@
         public string Key { get; set; } = null;
 
         /// <summary>
-        /// Checksum from CRC32.
-        /// </summary>
-        [XmlElement(ElementName = "ChecksumCRC32")]
-        public string ChecksumCRC32 { get; set; } = null;
-
-        /// <summary>
-        /// Checksum from CRC32C.
-        /// </summary>
-        [XmlElement(ElementName = "ChecksumCRC32C")]
-        public string ChecksumCRC32C { get; set; } = null;
-
-        /// <summary>
-        /// Checksum from SHA1.
-        /// </summary>
-        [XmlElement(ElementName = "ChecksumSHA1")]
-        public string ChecksumSHA1 { get; set; } = null;
-
-        /// <summary>
-        /// Checksum from SHA256.
-        /// </summary>
-        [XmlElement(ElementName = "ChecksumSHA256")]
-        public string ChecksumSHA256 { get; set; } = null;
-
-        /// <summary>
         /// ETag.
         /// </summary>
         [XmlElement(ElementName = "ETag")]
@@ -76,6 +52,42 @@
                 _ETag = value;
             }
         }
+
+        /// <summary>
+        /// Checksum from CRC32.
+        /// </summary>
+        [XmlElement(ElementName = "ChecksumCRC32")]
+        public string ChecksumCRC32 { get; set; } = null;
+
+        /// <summary>
+        /// Checksum from CRC32C.
+        /// </summary>
+        [XmlElement(ElementName = "ChecksumCRC32C")]
+        public string ChecksumCRC32C { get; set; } = null;
+
+        /// <summary>
+        /// Checksum from CRC64NVME.
+        /// </summary>
+        [XmlElement(ElementName = "ChecksumCRC64NVME")]
+        public string ChecksumCRC64NVME { get; set; } = null;
+
+        /// <summary>
+        /// Checksum from SHA1.
+        /// </summary>
+        [XmlElement(ElementName = "ChecksumSHA1")]
+        public string ChecksumSHA1 { get; set; } = null;
+
+        /// <summary>
+        /// Checksum from SHA256.
+        /// </summary>
+        [XmlElement(ElementName = "ChecksumSHA256")]
+        public string ChecksumSHA256 { get; set; } = null;
+
+        /// <summary>
+        /// Checksum type, COMPOSITE or FULL_OBJECT, as Amazon S3 reports it.  Omitted when null or empty (the default).
+        /// </summary>
+        [XmlElement(ElementName = "ChecksumType")]
+        public string ChecksumType { get; set; } = null;
 
         #endregion
 
@@ -121,6 +133,15 @@
         /// Helper method for XML serialization.
         /// </summary>
         /// <returns>Boolean.</returns>
+        public bool ShouldSerializeChecksumCRC64NVME()
+        {
+            return !String.IsNullOrEmpty(ChecksumCRC64NVME);
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
         public bool ShouldSerializeChecksumSHA1()
         {
             return !String.IsNullOrEmpty(ChecksumSHA1);
@@ -133,6 +154,15 @@
         public bool ShouldSerializeChecksumSHA256()
         {
             return !String.IsNullOrEmpty(ChecksumSHA256);
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializeChecksumType()
+        {
+            return !String.IsNullOrEmpty(ChecksumType);
         }
 
         #endregion

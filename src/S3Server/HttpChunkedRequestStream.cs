@@ -227,7 +227,11 @@ namespace S3ServerLibrary
 
             if (MaxBytes != null && _BytesRead > MaxBytes.Value)
             {
-                Failure = new S3Exception(new Error(ErrorCode.EntityTooLarge));
+                // The body is not read past the limit (the rest is left unread and the webserver closes the
+                // connection), so its full size, ProposedSize, is not known and is left out.
+                Error tooLarge = new Error(ErrorCode.EntityTooLarge);
+                tooLarge.MaxSizeAllowed = MaxBytes.Value;
+                Failure = new S3Exception(tooLarge);
                 throw Failure;
             }
 

@@ -261,11 +261,19 @@ Request/response bodies use XML serialization via SerializationHelper:
 
 ## Size Limits
 
-OperationLimitsSettings.MaxPutObjectSize controls maximum object size for PutObject. Exceeding this returns EntityTooLarge error. Multipart uploads are not subject to this limit on a per-part basis.
+OperationLimitsSettings.MaxPutObjectSize controls maximum object size for PutObject. Exceeding this returns EntityTooLarge error (MaxSizeAllowed, and ProposedSize when the size is known). Multipart uploads are not subject to this limit on a per-part basis.
 
 ## Chunked Transfer Encoding
 
 Two layers: HTTP `Transfer-Encoding: chunked` (`TransferChunked`, removed by `HttpChunkedRequestStream`, so `Data` is the entity body) and `aws-chunked` (`AwsChunked`, decoded by `AwsChunkReader` in `ReadChunk`, trailers into `Trailers`). `Chunked` is either. `ReadChunk()` returns the innermost layer's chunks until `IsFinal`. S3Context never disposes the request stream (Watson owns it); a body read to its end keeps the connection alive. Body failures surface through the internal `BodyError` (IncompleteBody, EntityTooLarge).
+
+## Recent Changes in v8.4.0
+
+- Grantee implements IXmlSerializable: writes xmlns:xsi and xsi:type on each Grantee (Amazon S3's form); reads xsi:type under any prefix, infers Group/AmazonCustomerByEmail without one; Grant.GranteeInXsiNamespace accepts the AWS SDK's <xsi:Grantee>. Parsed grantees are Grantee instances (check GranteeType)
+- Multipart checksums: ChecksumAlgorithmEnum.CRC64NVME; Part/CompleteMultipartUploadResult ChecksumCRC64NVME; ChecksumType on CompleteMultipartUploadResult, ListPartsResult, Upload; InitiateMultipartUploadResult.ChecksumAlgorithm/ChecksumType sent as headers; S3Request.ChecksumAlgorithm/ChecksumType from request headers
+- WriteVersioning: S3Server.HasVersioningStatus; no Status is IllegalVersioningConfigurationException, unknown Status/MfaDelete stays MalformedXML (AWS-validated LocalStack snapshot)
+- EntityTooLarge carries MaxSizeAllowed everywhere and ProposedSize when known; PostFileStream.CountRestAsync counts an over-policy file up to MaxPutObjectSize for ProposedSize; size messages and POST service/operator messages are Amazon S3's
+- No chunk signature verifier exists; documented on AwsChunked, ReadChunk, DataAsBytes, README
 
 ## Recent Changes in v8.3.3
 

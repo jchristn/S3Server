@@ -65,6 +65,7 @@ namespace Test.Shared.Compatibility
                 await Multipart(runner, target, token).ConfigureAwait(false);
                 await Deletes(runner, target, token).ConfigureAwait(false);
                 await AclsTagsAndErrors(runner, target, token).ConfigureAwait(false);
+                await Versioning(runner, target, token).ConfigureAwait(false);
                 await PartReads(runner, target, token).ConfigureAwait(false);
                 await SubresourceRouting(runner, target, token).ConfigureAwait(false);
                 await BucketListing(runner, target, token).ConfigureAwait(false);
@@ -526,6 +527,34 @@ namespace Test.Shared.Compatibility
                 AssertHelper.AreEqual("multipart-data", (await Get(t, key, ct).ConfigureAwait(false)).Text, "assembled data");
             }, token).ConfigureAwait(false);
 
+            await runner.RunTestAsync("CreateMultipartUpload with CRC64NVME FULL_OBJECT reports the checksum in its headers, ListParts, and ListMultipartUploads", async (ct) =>
+            {
+                string key = t.Key("mp-crc64.bin");
+                CompatResponse r = await t.SendAsync(HttpMethod.Post, key, CompatTarget.Query("uploads", null),
+                    Headers("x-amz-checksum-algorithm", "CRC64NVME", "x-amz-checksum-type", "FULL_OBJECT"), token: ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(200, r.StatusCode, "CreateMultipartUpload status (" + r + ")");
+                AssertHelper.AreEqual("CRC64NVME", r.Header("x-amz-checksum-algorithm"), "x-amz-checksum-algorithm");
+                AssertHelper.AreEqual("FULL_OBJECT", r.Header("x-amz-checksum-type"), "x-amz-checksum-type");
+                string uploadId = r.Element("UploadId");
+
+                try
+                {
+                    r = await t.SendAsync(HttpMethod.Get, key, CompatTarget.Query("uploadId", uploadId), token: ct).ConfigureAwait(false);
+                    AssertHelper.StatusCodeEquals(200, r.StatusCode, "ListParts status");
+                    AssertHelper.AreEqual("CRC64NVME", r.Element("ChecksumAlgorithm"), "ListParts ChecksumAlgorithm");
+                    AssertHelper.AreEqual("FULL_OBJECT", r.Element("ChecksumType"), "ListParts ChecksumType");
+
+                    r = await t.SendAsync(HttpMethod.Get, null, CompatTarget.Query("uploads", null, "prefix", key), token: ct).ConfigureAwait(false);
+                    AssertHelper.StatusCodeEquals(200, r.StatusCode, "ListMultipartUploads status");
+                    AssertHelper.AreEqual("CRC64NVME", String.Join(",", r.Elements("ChecksumAlgorithm", "Upload")), "Upload ChecksumAlgorithm");
+                    AssertHelper.AreEqual("FULL_OBJECT", String.Join(",", r.Elements("ChecksumType", "Upload")), "Upload ChecksumType");
+                }
+                finally
+                {
+                    await t.SendAsync(HttpMethod.Delete, key, CompatTarget.Query("uploadId", uploadId), token: CancellationToken.None).ConfigureAwait(false);
+                }
+            }, token).ConfigureAwait(false);
+
             await runner.RunTestAsync("ListParts for an unknown upload returns NoSuchUpload with the UploadId", async (ct) =>
             {
                 CompatResponse r = await t.SendAsync(HttpMethod.Get, t.Key("ten.txt"), CompatTarget.Query("uploadId", "bogus"), token: ct).ConfigureAwait(false);
@@ -585,6 +614,9 @@ namespace Test.Shared.Compatibility
                 AssertHelper.AreEqual("AccessControlPolicy", r.Xml.Root.Name.LocalName, "acl root");
                 AssertHelper.AreEqual(_S3Namespace, r.Xml.Root.Name.NamespaceName, "acl namespace");
                 AssertHelper.AreEqual("FULL_CONTROL", r.Element("Permission"), "permission");
+                System.Xml.Linq.XElement grantee = r.Xml.Descendants(System.Xml.Linq.XName.Get("Grantee", _S3Namespace)).First();
+                AssertHelper.AreEqual("CanonicalUser", (string)grantee.Attribute(System.Xml.Linq.XName.Get("type", "http://www.w3.org/2001/XMLSchema-instance")), "Grantee xsi:type");
+                AssertHelper.AreEqual("xsi", grantee.GetPrefixOfNamespace("http://www.w3.org/2001/XMLSchema-instance"), "xsi prefix");
 
                 r = await t.SendAsync(HttpMethod.Get, t.Key("ten.txt"), CompatTarget.Query("tagging", null), token: ct).ConfigureAwait(false);
                 AssertHelper.StatusCodeEquals(200, r.StatusCode, "tagging status");
@@ -616,6 +648,25 @@ namespace Test.Shared.Compatibility
                 ExpectError(r, 400, "InvalidArgument");
                 AssertHelper.IsNotNull(r.Element("RequestId"), "RequestId");
                 AssertHelper.IsNotNull(r.Header("x-amz-request-id"), "x-amz-request-id");
+            }, token).ConfigureAwait(false);
+        }
+
+        private static async Task Versioning(TestRunner runner, CompatTarget t, CancellationToken token)
+        {
+            // Both requests are refused, so the bucket's versioning state never changes.
+            await runner.RunTestAsync("PutBucketVersioning with no Status is 400 IllegalVersioningConfigurationException", async (ct) =>
+            {
+                CompatResponse r = await t.SendAsync(HttpMethod.Put, null, CompatTarget.Query("versioning", null), Headers("Content-Type", "application/xml"),
+                    System.Text.Encoding.UTF8.GetBytes("<VersioningConfiguration xmlns=\"" + _S3Namespace + "\"></VersioningConfiguration>"), ct).ConfigureAwait(false);
+                ExpectError(r, 400, "IllegalVersioningConfigurationException");
+                AssertHelper.AreEqual("The Versioning element must be specified", r.Element("Message"), "message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("PutBucketVersioning with Status Disabled is 400 MalformedXML", async (ct) =>
+            {
+                CompatResponse r = await t.SendAsync(HttpMethod.Put, null, CompatTarget.Query("versioning", null), Headers("Content-Type", "application/xml"),
+                    System.Text.Encoding.UTF8.GetBytes("<VersioningConfiguration xmlns=\"" + _S3Namespace + "\"><Status>Disabled</Status></VersioningConfiguration>"), ct).ConfigureAwait(false);
+                ExpectError(r, 400, "MalformedXML");
             }, token).ConfigureAwait(false);
         }
 
@@ -925,6 +976,41 @@ namespace Test.Shared.Compatibility
                 CompatResponse r = await t.PostFormAsync(CompatTarget.Query("key", t.Key("post/nofile.txt")), null, null, true, ct).ConfigureAwait(false);
                 ExpectError(r, 400, "InvalidArgument", "file", "0");
                 AssertHelper.AreEqual("POST requires exactly one file upload per request.", r.Element("Message"), "message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("POST upload whose credential names ec2 is 400 InvalidArgument without the presigned-URL prefix", async (ct) =>
+            {
+                CompatResponse r = await t.PostFormAsync(CompatTarget.Query("key", t.Key("post/ec2.txt")), "f.txt", new byte[] { 65 }, true, ct, service: "ec2").ConfigureAwait(false);
+                ExpectError(r, 400, "InvalidArgument", "x-amz-credential");
+                AssertHelper.AreEqual("incorrect service \"ec2\". This endpoint belongs to \"s3\".", r.Element("Message"), "message");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("POST upload over content-length-range is 400 EntityTooLarge with ProposedSize and MaxSizeAllowed", async (ct) =>
+            {
+                CompatResponse r = await t.PostFormAsync(CompatTarget.Query("key", t.Key("post/too-large.txt")), "f.txt", new byte[20], true, ct,
+                    extraConditions: new[] { "[\"content-length-range\", 1, 10]" }).ConfigureAwait(false);
+                ExpectError(r, 400, "EntityTooLarge");
+                AssertHelper.AreEqual("Your proposed upload exceeds the maximum allowed size", r.Element("Message"), "message");
+                AssertHelper.AreEqual("20", r.Element("ProposedSize"), "ProposedSize");
+                AssertHelper.AreEqual("10", r.Element("MaxSizeAllowed"), "MaxSizeAllowed");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("POST upload under content-length-range is 400 EntityTooSmall with ProposedSize and MinSizeAllowed", async (ct) =>
+            {
+                CompatResponse r = await t.PostFormAsync(CompatTarget.Query("key", t.Key("post/too-small.txt")), "f.txt", new byte[2], true, ct,
+                    extraConditions: new[] { "[\"content-length-range\", 5, 10]" }).ConfigureAwait(false);
+                ExpectError(r, 400, "EntityTooSmall");
+                AssertHelper.AreEqual("Your proposed upload is smaller than the minimum allowed size", r.Element("Message"), "message");
+                AssertHelper.AreEqual("2", r.Element("ProposedSize"), "ProposedSize");
+                AssertHelper.AreEqual("5", r.Element("MinSizeAllowed"), "MinSizeAllowed");
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("POST upload with an unknown policy operator is 400 InvalidPolicyDocument, Invalid Condition", async (ct) =>
+            {
+                CompatResponse r = await t.PostFormAsync(CompatTarget.Query("key", t.Key("post/op.txt")), "f.txt", new byte[] { 65 }, true, ct,
+                    extraConditions: new[] { "[\"sounds-like\", \"$key\", \"k\"]" }).ConfigureAwait(false);
+                ExpectError(r, 400, "InvalidPolicyDocument");
+                AssertHelper.AreEqual("Invalid Policy: Invalid Condition: unknown operation 'sounds-like'.", r.Element("Message"), "message");
             }, token).ConfigureAwait(false);
 
             await runner.RunTestAsync("POST to the bucket with a text/plain body returns 412 PreconditionFailed", async (ct) =>

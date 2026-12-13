@@ -121,7 +121,9 @@
         public Func<S3Context, Tagging, Task> WriteTagging { get; set; } = null;
 
         /// <summary>
-        /// Set a bucket's versioning policy.
+        /// Set a bucket's versioning policy.  S3Server answers before calling it, as Amazon S3 does, when the body has no
+        /// Status (400 IllegalVersioningConfigurationException, "The Versioning element must be specified") or a Status
+        /// or MfaDelete value that is not one Amazon S3 defines (400 MalformedXML).
         /// </summary>
         public Func<S3Context, VersioningConfiguration, Task> WriteVersioning { get; set; } = null;
 

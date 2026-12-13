@@ -17,6 +17,8 @@
         internal static string HeaderRestore = "x-amz-restore";
         internal static string HeaderRestoreOutputPath = "x-amz-restore-output-path";
         internal static string HeaderMpPartsCount = "x-amz-mp-parts-count";
+        internal static string HeaderChecksumAlgorithm = "x-amz-checksum-algorithm";
+        internal static string HeaderChecksumType = "x-amz-checksum-type";
         internal static string HeaderTransitionDefaultMinimumObjectSize = "x-amz-transition-default-minimum-object-size";
 
         internal static string ContentTypeXml = "application/xml";

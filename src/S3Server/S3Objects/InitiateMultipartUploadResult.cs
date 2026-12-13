@@ -29,6 +29,20 @@
         [XmlElement(ElementName = "UploadId", IsNullable = false)]
         public string UploadId { get; set; } = null;
 
+        /// <summary>
+        /// Checksum algorithm of the upload, for example CRC64NVME, sent as the x-amz-checksum-algorithm response header
+        /// as Amazon S3 does.  Not part of the XML body.  Omitted when null or empty (the default).
+        /// </summary>
+        [XmlIgnore]
+        public string ChecksumAlgorithm { get; set; } = null;
+
+        /// <summary>
+        /// Checksum type of the upload, COMPOSITE or FULL_OBJECT, sent as the x-amz-checksum-type response header as
+        /// Amazon S3 does.  Not part of the XML body.  Omitted when null or empty (the default).
+        /// </summary>
+        [XmlIgnore]
+        public string ChecksumType { get; set; } = null;
+
         #endregion
 
         #region Private-Members

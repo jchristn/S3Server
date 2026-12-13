@@ -194,6 +194,8 @@ namespace Test.Shared.Tests
                     RawResponse response = await RawResponse.ReadAsync(network, ct).ConfigureAwait(false);
                     AssertHelper.AreEqual(400, response.StatusCode, "status");
                     AssertHelper.StringContains(response.Body, "<Code>EntityTooLarge</Code>", "error code");
+                    AssertHelper.StringContains(response.Body, "<MaxSizeAllowed>1000</MaxSizeAllowed>", "limit");
+                    AssertHelper.IsFalse(response.Body.Contains("<ProposedSize>"), "no ProposedSize: the body is not read past the limit");
                     AssertHelper.IsTrue(s.BytesSeen <= 1000, "the callback saw no more than the limit (" + s.BytesSeen + ")");
                 }
             }, token).ConfigureAwait(false);

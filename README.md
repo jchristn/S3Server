@@ -488,7 +488,7 @@ server.Object.Write = async (ctx) =>
 | `Bucket.WriteTagging` | Set bucket tags | PUT | `/[bucket]?tagging` | `void` |
 | `Bucket.DeleteTagging` | Delete bucket tags | DELETE | `/[bucket]?tagging` | `void` |
 | `Bucket.ReadVersioning` | Get versioning config | GET | `/[bucket]?versioning` | `VersioningConfiguration` |
-| `Bucket.WriteVersioning` | Set versioning config | PUT | `/[bucket]?versioning` | `void` |
+| `Bucket.WriteVersioning` | Set versioning config (validated before the callback) | PUT | `/[bucket]?versioning` | `void` |
 | `Bucket.ReadVersions` | List object versions | GET | `/[bucket]?versions` | `ListVersionsResult` |
 | `Bucket.ReadWebsite` | Get website config | GET | `/[bucket]?website` | `WebsiteConfiguration` |
 | `Bucket.WriteWebsite` | Set website config | PUT | `/[bucket]?website` | `void` |
@@ -510,6 +510,10 @@ server.Bucket.DeleteLifecycle = async (ctx) => _Lifecycles.TryRemove(ctx.Request
 ```
 
 **ACL and ownership bodies.** `Bucket.WriteAcl`, `Object.WriteAcl` and `Bucket.WriteOwnershipControls` receive the parsed body, decoded from aws-chunked when the client sent it that way. As on Amazon S3: no body and no ACL header is `400 MissingSecurityHeader`; `x-amz-acl` with an `x-amz-grant-*` header is `400 InvalidRequest`; an ACL header with a body is `400 UnexpectedContent`; a policy without `Owner` is `400 MalformedACLError`; an empty ownership controls body is `400 MissingRequestBodyError`. When the ACL comes from headers, the policy passed is `null`.
+
+**ACL grantees.** A `Grantee` is written as Amazon S3 writes it, `<Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser">`, with the type from `GranteeType` (`CanonicalUser`, `Group`, or `AmazonCustomerByEmail`; the `CanonicalUser`, `Group`, and `AmazonCustomerByEmail` classes set it). Request bodies are read with `xsi:type` under any prefix (including the `p4:type` S3Server wrote before 8.4.0) and with the `<xsi:Grantee>` element the AWS SDK for .NET sends; a grantee without `xsi:type` is `Group` when it has only a `URI`, `AmazonCustomerByEmail` when it has only an `EmailAddress`, and otherwise `CanonicalUser`. An unknown `xsi:type` is `400 MalformedACLError`. Parsed grantees are `Grantee` instances: check `GranteeType`, not the subclass.
+
+**Versioning configuration.** As on Amazon S3, a `PUT ?versioning` body with no `Status` is `400 IllegalVersioningConfigurationException` ("The Versioning element must be specified"), and a `Status` other than `Enabled` or `Suspended`, or an `MfaDelete` other than `Enabled` or `Disabled`, is `400 MalformedXML`; `Bucket.WriteVersioning` is not called.
 
 **ListBuckets paging.** `ctx.Request.MaxBuckets` (`max-buckets`, 1 to 10000, null when absent), `ContinuationToken`, `Prefix`, and `BucketRegion` reach the callback. An invalid `max-buckets` is answered with Amazon S3's `400 InvalidArgument` before the callback runs. Set `ListAllMyBucketsResult.ContinuationToken` when there are more buckets and `Prefix` to echo the request's prefix; both are omitted when null. `Bucket.BucketRegion` and `Bucket.BucketArn` are written after `CreationDate` when set. The continuation token is opaque to S3Server: rejecting an invalid one (Amazon S3 sends `400 InvalidArgument`, "The continuation token provided is incorrect") is the callback's job.
 
@@ -635,7 +639,7 @@ string DataAsString           // Request body as string (fully reads stream; aws
 byte[] DataAsBytes            // Request body as bytes (fully reads stream; aws-chunked decoded)
 bool Chunked                  // Either chunk layer below is present
 bool TransferChunked          // HTTP/1.1 Transfer-Encoding: chunked
-bool AwsChunked               // aws-chunked body (Content-Encoding: aws-chunked or a STREAMING-* payload hash)
+bool AwsChunked               // aws-chunked body (Content-Encoding: aws-chunked or a STREAMING-* payload hash); chunk signatures are not verified
 long? DecodedContentLength    // x-amz-decoded-content-length
 NameValueCollection Trailers  // aws-chunked trailing headers, after ReadChunk returns the final chunk
 
@@ -674,6 +678,8 @@ string UploadId               // Multipart upload ID
 int PartNumber                // Part number for multipart upload (defaults to 1)
 int? RequestedPartNumber      // partNumber on GetObject/HeadObject, null when absent
 int MaxParts                  // Maximum parts to return
+string ChecksumAlgorithm      // x-amz-checksum-algorithm (for example CRC64NVME on CreateMultipartUpload), or null
+string ChecksumType           // x-amz-checksum-type, COMPOSITE or FULL_OBJECT (CreateMultipartUpload, CompleteMultipartUpload), or null
 
 // Browser-based POST uploads (ObjectPost)
 NameValueCollection PostFields // Form fields before the file part, names matched without regard to case
@@ -873,6 +879,8 @@ A request body can carry two chunk layers, separately or nested:
 - HTTP/1.1 `Transfer-Encoding: chunked` (`ctx.Request.TransferChunked`). S3Server removes this framing: `ctx.Request.Data` is the entity body, so a callback that just reads `Data` works unchanged.
 - `aws-chunked` (`ctx.Request.AwsChunked`), sent by AWS SDKs for streaming SigV4 (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD`) and for uploads with a trailing checksum (`STREAMING-UNSIGNED-PAYLOAD-TRAILER`), with or without `Transfer-Encoding: chunked` around it. `Data` holds the aws-chunked frames; `ReadChunk` decodes them, and after the final chunk `ctx.Request.Trailers` holds the trailing headers (for example `x-amz-checksum-crc32`). `DataAsBytes` and `DataAsString` return the decoded body (and fill `Trailers`), for small bodies such as XML documents.
 
+S3Server verifies the seed signature (the `Authorization` header) of a `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` or `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` request, but it has no chunk signature verifier: the `chunk-signature` of each frame, the `x-amz-trailer-signature`, and trailing checksums are not verified anywhere, neither in `ReadChunk` nor in `DataAsBytes`/`DataAsString`, so not for the XML bodies S3Server decodes before calling a callback (ACL, ownership controls, lifecycle, tagging, versioning, DeleteObjects, CompleteMultipartUpload, and the others). An application that must verify them reads the frames with `ReadChunk` and checks each `Chunk.Metadata` (`chunk-signature=...`) and the `Trailers` itself.
+
 `ctx.Request.Chunked` is true when either layer is present. `ReadChunk` returns the chunks of the innermost layer, so the same loop handles every case; the stored size is `ctx.Request.DecodedContentLength` when the client sent it:
 
 ```csharp
@@ -897,7 +905,7 @@ server.Object.Write = async (ctx) =>
 };
 ```
 
-S3Server does not dispose `ctx.Request.Data`; the connection owns it. A body read to its end lets the connection be reused. A body that ends early (the client closed the connection, or a chunk is malformed) is answered `400 IncompleteBody`, and a `Transfer-Encoding: chunked` body without a decoded length that exceeds `OperationLimits.MaxPutObjectSize` is answered `400 EntityTooLarge`.
+S3Server does not dispose `ctx.Request.Data`; the connection owns it. A body read to its end lets the connection be reused. A body that ends early (the client closed the connection, or a chunk is malformed) is answered `400 IncompleteBody`, and a `Transfer-Encoding: chunked` body without a decoded length that exceeds `OperationLimits.MaxPutObjectSize` is answered `400 EntityTooLarge` with `MaxSizeAllowed` (S3Server stops reading at the limit and leaves the rest of the body unread, so the full size is not known and `ProposedSize` is omitted).
 
 ### Multipart Upload Implementation
 
@@ -952,6 +960,15 @@ server.Object.CompleteMultipartUpload = async (ctx, request) =>
     };
 };
 ```
+
+**Checksums.** The multipart models carry what Amazon S3 returns, so an application can answer with full checksum information:
+
+- `CreateMultipartUpload`: `ctx.Request.ChecksumAlgorithm` and `ChecksumType` hold the `x-amz-checksum-algorithm` and `x-amz-checksum-type` request headers; set `InitiateMultipartUploadResult.ChecksumAlgorithm` and `ChecksumType` to send them back as response headers, as Amazon S3 does.
+- `CompleteMultipartUpload`: each request `Part` has `ChecksumCRC32`, `ChecksumCRC32C`, `ChecksumCRC64NVME`, `ChecksumSHA1`, and `ChecksumSHA256`; `ctx.Request.ChecksumType` holds `x-amz-checksum-type`. `CompleteMultipartUploadResult` has the same five checksums and `ChecksumType`.
+- `ListParts`: `ListPartsResult.ChecksumAlgorithm` (with `IncludeChecksumAlgorithm`), `ChecksumType`, and each `Part`'s checksums, including `ChecksumCRC64NVME`.
+- `ListMultipartUploads`: each `Upload` has `ChecksumAlgorithm` (with `IncludeChecksumAlgorithm`) and `ChecksumType`.
+
+`ChecksumAlgorithmEnum` includes `CRC64NVME`. Unset checksums and checksum types are omitted from the XML.
 
 ### Archived Object Restore
 
@@ -1014,7 +1031,7 @@ settings.OperationLimits = new OperationLimitsSettings
 };
 ```
 
-When exceeded, S3Server automatically returns `EntityTooLarge` error.
+When exceeded, S3Server automatically returns `EntityTooLarge` error, with `ProposedSize` (the declared size) and `MaxSizeAllowed` when the size is declared by `Content-Length` or `x-amz-decoded-content-length`, and with `MaxSizeAllowed` only for a `Transfer-Encoding: chunked` body that declares no size. The messages are Amazon S3's: "Your proposed upload exceeds the maximum allowed size" and "Your proposed upload is smaller than the minimum allowed size".
 
 **Note:** Multipart upload parts are not subject to this limit individually.
 
@@ -1039,11 +1056,11 @@ server.Object.Post = async (ctx) =>
 
 The response follows Amazon S3: `success_action_redirect` gives `303` to that URL with `bucket`, `key`, and `etag` added; `success_action_status` `200` or `201` (with a `PostResponse` body) is honored; anything else is `204`.
 
-`${filename}` is replaced, in every field, by the base name of the chosen file (`PostFileBaseName`: the part after the last `/` or `\`, so a browser's `C:\fakepath\a.txt` gives `a.txt`). `PostFields` keeps the values as sent; `PostFieldsResolved` has the substituted values, which Amazon S3 checks the policy's conditions against and stores (`Content-Disposition`, `x-amz-meta-*`, `success_action_redirect`). A form without a `Content-Type` field is stored by Amazon S3 as `binary/octet-stream`. The policy's `content-length-range` is enforced while `PostFile` is read: past the maximum the read fails with `400 EntityTooLarge` (`MaxSizeAllowed`), and a file that ends below the minimum with `400 EntityTooSmall` (`ProposedSize`, `MinSizeAllowed`). A condition with an operator other than `eq`, `starts-with`, or `content-length-range`, or an object condition without exactly one property, is refused with `400 InvalidPolicyDocument` when the policy is decoded. A SigV4 form's credential problems are `400 InvalidArgument`, as on Amazon S3.
+`${filename}` is replaced, in every field, by the base name of the chosen file (`PostFileBaseName`: the part after the last `/` or `\`, so a browser's `C:\fakepath\a.txt` gives `a.txt`). `PostFields` keeps the values as sent; `PostFieldsResolved` has the substituted values, which Amazon S3 checks the policy's conditions against and stores (`Content-Disposition`, `x-amz-meta-*`, `success_action_redirect`). A form without a `Content-Type` field is stored by Amazon S3 as `binary/octet-stream`. The policy's `content-length-range` is enforced while `PostFile` is read: past the maximum the read fails with `400 EntityTooLarge` (`ProposedSize`, `MaxSizeAllowed`), and a file that ends below the minimum with `400 EntityTooSmall` (`ProposedSize`, `MinSizeAllowed`). To report `ProposedSize`, the file's size, as Amazon S3 does, S3Server reads and discards the rest of an oversized file part, up to `OperationLimits.MaxPutObjectSize` (the most it reads for any file); a file larger than that is answered without `ProposedSize`, and the rest of the body is left unread. A condition with an operator other than `eq`, `starts-with`, or `content-length-range`, or an object condition without exactly one property, is refused with `400 InvalidPolicyDocument` when the policy is decoded ("Invalid Policy: Invalid Condition: unknown operation '...'." and "Invalid Policy: Invalid Simple-Condition: Simple-Conditions must have exactly one property specified."). A SigV4 form's credential problems are `400 InvalidArgument`, as on Amazon S3; a credential naming another service is `incorrect service "ec2". This endpoint belongs to "s3".`, without the "Error parsing the X-Amz-Credential parameter;" prefix a presigned URL's message has.
 
 ## Known Limitations
 
-- **Chunk signature validation**: the per-chunk signatures of `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` bodies are not verified (the request signature is), and aws-chunked trailer checksums are exposed in `Trailers` but not verified
+- **Chunk signature validation**: S3Server has no chunk signature verifier. The per-chunk signatures of `STREAMING-AWS4-HMAC-SHA256-PAYLOAD[-TRAILER]` bodies and the trailer signature are not verified anywhere (the request's seed signature is), including the XML bodies S3Server decodes for callbacks; aws-chunked trailer checksums are exposed in `Trailers` but not verified
 - **Plain `Transfer-Encoding: chunked`** without aws-chunked is accepted by default; set `RejectChunkedTransferEncoding` to answer PutObject and UploadPart with Amazon S3's `501 NotImplemented`
 - **Lifecycle rules are not enforced**: S3Server parses and validates lifecycle configurations; expiring objects is left to the application
 - **Canned ACL values** (`x-amz-acl`) are passed to the callback without checking them against Amazon S3's list
@@ -1150,6 +1167,10 @@ Have a feature request or found an issue? Please [file an issue on GitHub](https
 ## Version History
 
 Refer to [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
+
+## New in v8.4.0
+
+- CRC64NVME and `ChecksumType` in the multipart models (`CompleteMultipartUploadResult`, `Part`, `ListPartsResult`, `Upload`), `x-amz-checksum-algorithm` and `x-amz-checksum-type` on CreateMultipartUpload, ACL grantees written with `xsi:type` as Amazon S3 writes them, `IllegalVersioningConfigurationException` for a versioning body without `Status`, `ProposedSize` on `EntityTooLarge`, and Amazon S3's POST and size-limit messages. See [CHANGELOG.md](CHANGELOG.md)
 
 ## New in v8.3.3
 

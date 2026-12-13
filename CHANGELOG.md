@@ -2,6 +2,47 @@
 
 ## Current Version
 
+v8.4.0 (2026-12-12)
+
+Amazon S3 answers found by an application adopting 8.3.3. A minor release because the multipart checksum fixes add public API; nothing is removed. See "Changed" for behavior that moves to match Amazon S3.
+
+Added
+
+- `ChecksumAlgorithmEnum.CRC64NVME`
+- `Part.ChecksumCRC64NVME` (the parts of a `CompleteMultipartUpload` request and of a `ListPartsResult`)
+- `CompleteMultipartUploadResult.ChecksumCRC64NVME` and `CompleteMultipartUploadResult.ChecksumType`
+- `ListPartsResult.ChecksumType` and `Upload.ChecksumType` (ListMultipartUploads), next to their existing `ChecksumAlgorithm`
+- `InitiateMultipartUploadResult.ChecksumAlgorithm` and `InitiateMultipartUploadResult.ChecksumType`, sent as the `x-amz-checksum-algorithm` and `x-amz-checksum-type` response headers of CreateMultipartUpload, as Amazon S3 sends them
+- `S3Request.ChecksumAlgorithm` and `S3Request.ChecksumType`, from the `x-amz-checksum-algorithm` and `x-amz-checksum-type` request headers (CreateMultipartUpload; CompleteMultipartUpload sends `x-amz-checksum-type`)
+- `Grantee` implements `IXmlSerializable` (`GetSchema`, `ReadXml`, `WriteXml`), and `Grant.GranteeInXsiNamespace` (for deserialization only; always null)
+
+Fixed
+
+- A POST form whose credential names another service is answered with Amazon S3's message, `incorrect service "ec2". This endpoint belongs to "s3".`, without the "Error parsing the X-Amz-Credential parameter;" prefix, which presigned URLs keep
+- An unknown POST policy operator is `400 InvalidPolicyDocument` "Invalid Policy: Invalid Condition: unknown operation '<op>'.", as 8.3.1 had it (8.3.3 said "Invalid Simple-Condition"). "Invalid Simple-Condition" stays only for an object condition without exactly one property
+- The default `EntityTooLarge` and `EntityTooSmall` messages are Amazon S3's: "Your proposed upload exceeds the maximum allowed size" and "Your proposed upload is smaller than the minimum allowed size" (no "object", no final period), as LocalStack's AWS-validated POST and multipart answers have them
+- `EntityTooLarge` carries `ProposedSize` and `MaxSizeAllowed` as Amazon S3's does: a PutObject over `OperationLimits.MaxPutObjectSize` reports the declared size and the limit; a POST file over the policy's `content-length-range` reports the file's size and the policy maximum. S3Server counts (and discards) the rest of an oversized POST file to learn its size, up to `MaxPutObjectSize`, the most it reads for any file; past that, and for a `Transfer-Encoding: chunked` PutObject without a declared size, the rest of the body is left unread as before and only `MaxSizeAllowed` is sent. A POST file over `MaxPutObjectSize` now carries `MaxSizeAllowed`
+- ACL grantees are written as Amazon S3 writes them, `<Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser">` (or `Group`, or `AmazonCustomerByEmail`), for every `Grantee` including a plain one; before, a `CanonicalUser` was written with a generated `p4:type` prefix and a plain `Grantee` with no type. Request bodies are read with `xsi:type` under any prefix (including `p4:type`), and with the `<xsi:Grantee>` element the AWS SDK for .NET sends, whose grantee was dropped before. A grantee without `xsi:type` is `Group` when it has only a `URI`, `AmazonCustomerByEmail` when it has only an `EmailAddress`, and otherwise `CanonicalUser`; an unknown `xsi:type` is `400 MalformedACLError`
+- `AmazonCustomerByEmail` no longer shares the `Group` XML type name
+- A `PUT ?versioning` body without `Status` is `400 IllegalVersioningConfigurationException` "The Versioning element must be specified", as Amazon S3 answers; before, the callback received `Suspended`
+
+Changed
+
+- Parsed ACL grantees are `Grantee` instances whatever their `xsi:type` (before, an `xsi:type` the serializer knew produced a `CanonicalUser` or `Group` instance). Check `Grantee.GranteeType`
+- `CompleteMultipartUploadResult` writes `ETag` after `Key` and before the checksums, in Amazon S3's order
+
+Not changed, after checking Amazon S3
+
+- A `Status` other than `Enabled` or `Suspended` (for example `Disabled` or `enabled`), or an `MfaDelete` other than `Enabled` or `Disabled`, stays `400 MalformedXML` before the callback: LocalStack's AWS-validated snapshot of `test_bucket_versioning_crud` (recorded 2026-02-21) has Amazon S3 answering `Status` `Disabled` and `enabled` with `MalformedXML`, and only a configuration without `Status` with `IllegalVersioningConfigurationException`
+
+Documented
+
+- S3Server has no chunk signature verifier. The seed signature of a `STREAMING-AWS4-HMAC-SHA256-PAYLOAD[-TRAILER]` request is verified, but chunk signatures, the trailer signature, and trailing checksums are not verified anywhere: not in `ReadChunk`, nor in `DataAsBytes`/`DataAsString`, so not for the XML bodies S3Server decodes before calling a callback (ACL, ownership controls, lifecycle, tagging, versioning, DeleteObjects, CompleteMultipartUpload, and the others). See `S3Request.AwsChunked` and the README
+
+Tests
+
+- Versioning bodies without `Status`, with unknown `Status` and `MfaDelete` values, not well-formed, with another root, and from the AWS SDK; grantee XML for each type, round trips, the `xsi`, `p4`, and untyped forms bare and namespaced, an unknown `xsi:type`, and the AWS SDK reading and writing ACLs; CreateMultipartUpload checksum headers both ways, CompleteMultipartUpload, ListParts, and ListMultipartUploads CRC64NVME and `ChecksumType` through the AWS SDK, element order and omission; `EntityTooLarge` and `EntityTooSmall` messages and sizes for PutObject, chunked PutObject, POST files over the policy (counted, and past `MaxPutObjectSize`) and `PostPolicy.Evaluate`; the exact POST `incorrect service` and unknown-operator messages. Compatibility scenarios for the grantee `xsi:type`, versioning without `Status` and with `Disabled`, CreateMultipartUpload with CRC64NVME `FULL_OBJECT` through ListParts and ListMultipartUploads, and POST `ec2` credentials, `content-length-range` sizes, and an unknown operator
+
 v8.3.3 (2026-12-12)
 
 Answers checked against Amazon S3 (us-west-1) on 2026-12-12. Two 8.3.1 behaviors are reversed to match Amazon S3; see "Changed".
@@ -12,7 +53,7 @@ Fixed
 - The default `InvalidPart` message is Amazon S3's: "One or more of the specified parts could not be found.  The part may not have been uploaded, or the specified entity tag may not match the part's entity tag." (two spaces after "found.")
 - A Signature Version 4 presigned URL with `X-Amz-Expires=0` is `403 AccessDenied` "Request has expired", not `400`
 - A POST form's malformed `x-amz-credential` is `400 InvalidArgument` ("the Credential is mal-formed; expecting \"<YOUR-AKID>/YYYYMMDD/REGION/SERVICE/aws4_request\".", `ArgumentName` `x-amz-credential`), and a credential naming another service, terminator, or an invalid region or date is `400 InvalidArgument` naming `x-amz-credential`, as Amazon S3 answers forms (presigned URLs keep `400 AuthorizationQueryParametersError`). A missing or malformed `x-amz-date` is `400 InvalidArgument` naming `x-amz-date`
-- An unknown policy operator is refused with Amazon S3's message: "Invalid Policy: Invalid Simple-Condition: unknown operation 'sounds-like'."
+- An unknown policy operator is refused with the message "Invalid Policy: Invalid Simple-Condition: unknown operation 'sounds-like'." (8.4.0 restores "Invalid Condition", Amazon S3's wording)
 
 Changed
 

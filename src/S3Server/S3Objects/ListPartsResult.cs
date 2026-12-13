@@ -119,6 +119,12 @@
         public bool IncludeChecksumAlgorithm { get; set; } = false;
 
         /// <summary>
+        /// Checksum type, COMPOSITE or FULL_OBJECT, as Amazon S3 reports it.  Omitted when null or empty (the default).
+        /// </summary>
+        [XmlElement(ElementName = "ChecksumType")]
+        public string ChecksumType { get; set; } = null;
+
+        /// <summary>
         /// Parts.
         /// </summary>
         [XmlElement(ElementName = "Part")]
@@ -167,6 +173,15 @@
         public bool ShouldSerializeChecksumAlgorithm()
         {
             return IncludeChecksumAlgorithm;
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializeChecksumType()
+        {
+            return !String.IsNullOrEmpty(ChecksumType);
         }
 
         #endregion

@@ -102,9 +102,9 @@
                     case ErrorCode.CrossLocationLoggingProhibited:
                         return "Cross-location logging not allowed. Buckets in one geographic location cannot log information to a bucket in another location.";
                     case ErrorCode.EntityTooSmall:
-                        return "Your proposed upload is smaller than the minimum allowed object size.";
+                        return "Your proposed upload is smaller than the minimum allowed size";
                     case ErrorCode.EntityTooLarge:
-                        return "Your proposed upload exceeds the maximum allowed object size.";
+                        return "Your proposed upload exceeds the maximum allowed size";
                     case ErrorCode.ExpiredToken:
                         return "The provided token has expired.";
                     case ErrorCode.IllegalVersioningConfigurationException:

@@ -24,6 +24,12 @@
         public string ChecksumCRC32C { get; set; } = null;
 
         /// <summary>
+        /// Checksum from CRC64NVME.
+        /// </summary>
+        [XmlElement(ElementName = "ChecksumCRC64NVME")]
+        public string ChecksumCRC64NVME { get; set; } = null;
+
+        /// <summary>
         /// Checksum from SHA1.
         /// </summary>
         [XmlElement(ElementName = "ChecksumSHA1")]
@@ -143,6 +149,15 @@
         public bool ShouldSerializeChecksumCRC32C()
         {
             return !String.IsNullOrEmpty(ChecksumCRC32C);
+        }
+
+        /// <summary>
+        /// Helper method for XML serialization.
+        /// </summary>
+        /// <returns>Boolean.</returns>
+        public bool ShouldSerializeChecksumCRC64NVME()
+        {
+            return !String.IsNullOrEmpty(ChecksumCRC64NVME);
         }
 
         /// <summary>

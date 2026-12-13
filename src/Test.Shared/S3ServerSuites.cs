@@ -70,7 +70,8 @@
                     new RunnerSuiteSource("PostObject", "POST uploads", PostObjectTests.RunAllAsync),
                     new RunnerSuiteSource("BucketLifecycle", "Bucket lifecycle configuration", BucketLifecycleTests.RunAllAsync),
                     new RunnerSuiteSource("ErrorCodes", "Error codes and custom errors", ErrorCodeTests.RunAllAsync),
-                    new RunnerSuiteSource("AclAndOwnershipBodies", "ACL, ownership, and lifecycle bodies", AclAndOwnershipBodyTests.RunAllAsync)));
+                    new RunnerSuiteSource("AclAndOwnershipBodies", "ACL, ownership, and lifecycle bodies", AclAndOwnershipBodyTests.RunAllAsync),
+                    new RunnerSuiteSource("AmazonParity", "Versioning, ACL grantees, multipart checksums, and size limits", AmazonParityTests.RunAllAsync)));
         }
 
         /// <summary>

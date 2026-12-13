@@ -82,6 +82,7 @@ namespace Test.Shared.Compatibility
             server.Bucket.ReadLocation = async (ctx) => { GetBucket(ctx.Request.Bucket); return new LocationConstraint("us-west-1"); };
             server.Bucket.Read = async (ctx) => List(ctx);
             server.Bucket.ReadVersioning = async (ctx) => { GetBucket(ctx.Request.Bucket); return new VersioningConfiguration(); };
+            server.Bucket.WriteVersioning = async (ctx, vc) => { GetBucket(ctx.Request.Bucket); };
             server.Bucket.ReadVersions = async (ctx) => ListVersions(ctx);
             server.Bucket.ReadMultipartUploads = async (ctx) => ListUploads(ctx);
             server.Bucket.ReadLifecycle = async (ctx) =>
@@ -216,8 +217,16 @@ namespace Test.Shared.Compatibility
             {
                 GetBucket(ctx.Request.Bucket);
                 ReferenceUpload upload = new ReferenceUpload { Bucket = ctx.Request.Bucket, Key = ctx.Request.Key, UploadId = Guid.NewGuid().ToString("N"), Initiated = DateTime.UtcNow };
+                upload.ChecksumAlgorithm = ctx.Request.ChecksumAlgorithm;
+                upload.ChecksumType = ctx.Request.ChecksumType;
+                if (upload.ChecksumAlgorithm != null && upload.ChecksumType == null)
+                    upload.ChecksumType = upload.ChecksumAlgorithm == "CRC64NVME" ? "FULL_OBJECT" : "COMPOSITE";
                 _Uploads[upload.UploadId] = upload;
-                return new InitiateMultipartUploadResult(ctx.Request.Bucket, ctx.Request.Key, upload.UploadId);
+                return new InitiateMultipartUploadResult(ctx.Request.Bucket, ctx.Request.Key, upload.UploadId)
+                {
+                    ChecksumAlgorithm = upload.ChecksumAlgorithm,
+                    ChecksumType = upload.ChecksumType
+                };
             };
 
             server.Object.UploadPart = async (ctx) =>
@@ -265,6 +274,13 @@ namespace Test.Shared.Compatibility
                 r.IsTruncated = numbers.Count > page.Count;
                 if (page.Count > 0) r.NextPartNumberMarker = page.Last();
                 r.Parts = page.Select(n => new Part { PartNumber = n, LastModified = upload.Parts[n].LastModified, ETag = upload.Parts[n].ETag, Size = upload.Parts[n].Data.Length }).ToList();
+                if (upload.ChecksumAlgorithm != null && Enum.TryParse(upload.ChecksumAlgorithm, out ChecksumAlgorithmEnum algorithm))
+                {
+                    r.ChecksumAlgorithm = algorithm;
+                    r.IncludeChecksumAlgorithm = true;
+                    r.ChecksumType = upload.ChecksumType;
+                }
+
                 return r;
             };
 
@@ -503,7 +519,18 @@ namespace Test.Shared.Compatibility
                 .OrderBy(u => u.Key, StringComparer.Ordinal)
                 .ThenBy(u => u.Initiated)
                 .Take(r.MaxUploads)
-                .Select(u => new Upload { Key = u.Key, UploadId = u.UploadId, Owner = Owner, Initiator = Owner, Initiated = u.Initiated, StorageClass = StorageClassEnum.STANDARD })
+                .Select(u => new Upload
+                {
+                    Key = u.Key,
+                    UploadId = u.UploadId,
+                    Owner = Owner,
+                    Initiator = Owner,
+                    Initiated = u.Initiated,
+                    StorageClass = StorageClassEnum.STANDARD,
+                    ChecksumAlgorithm = Enum.TryParse(u.ChecksumAlgorithm ?? "", out ChecksumAlgorithmEnum a) ? a : ChecksumAlgorithmEnum.CRC32,
+                    IncludeChecksumAlgorithm = u.ChecksumAlgorithm != null,
+                    ChecksumType = u.ChecksumType
+                })
                 .ToList();
             return r;
         }

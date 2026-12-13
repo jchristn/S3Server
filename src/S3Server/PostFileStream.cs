@@ -62,6 +62,7 @@
         private bool _Done = false;
         private long? _PolicyMinimum = null;
         private long? _PolicyMaximum = null;
+        private S3Exception _Failure = null;
 
         #endregion
 
@@ -129,6 +130,7 @@
         {
             if (buffer == null) throw new ArgumentNullException(nameof(buffer));
             if (offset < 0 || count < 0 || offset + count > buffer.Length) throw new ArgumentOutOfRangeException(nameof(count));
+            if (_Failure != null) throw _Failure;
             if (_Done || count == 0) return 0;
 
             await _Reader.FillAsync(_Delimiter.Length + 1, cancellationToken).ConfigureAwait(false);
@@ -164,19 +166,23 @@
             }
 
             int n = Math.Min(count, available);
-            if (_BytesRead + n > _MaxBytes)
+            // A policy maximum at or below MaxPutObjectSize is the limit reported when the file breaks it.
+            if (_PolicyMaximum != null && _PolicyMaximum.Value <= _MaxBytes && _BytesRead + n > _PolicyMaximum.Value)
             {
-                S3Exception tooLarge = new S3Exception(new Error(ErrorCode.EntityTooLarge));
-                _OnFailure?.Invoke(tooLarge);
-                throw tooLarge;
+                // Amazon S3 reports the file's size as ProposedSize, so the rest of the file part is counted (and
+                // discarded) up to OperationLimits.MaxPutObjectSize, the most S3Server reads for a file.  Past that limit
+                // the size is not known and ProposedSize is left out.
+                long? size = await CountRestAsync(cancellationToken).ConfigureAwait(false);
+                Fail(new S3Exception(PostPolicy.TooLarge(size, _PolicyMaximum.Value)));
             }
 
-            if (_PolicyMaximum != null && _BytesRead + n > _PolicyMaximum.Value)
+            if (_BytesRead + n > _MaxBytes)
             {
-                // The file's full size is not known while it streams, so ProposedSize is left out.
-                S3Exception tooLarge = new S3Exception(PostPolicy.TooLarge(null, _PolicyMaximum.Value));
-                _OnFailure?.Invoke(tooLarge);
-                throw tooLarge;
+                // S3Server reads no further than OperationLimits.MaxPutObjectSize: the rest of the body is left unread
+                // (the webserver closes the connection), so the file's full size, ProposedSize, is not known.
+                Error error = new Error(ErrorCode.EntityTooLarge);
+                error.MaxSizeAllowed = _MaxBytes;
+                Fail(new S3Exception(error));
             }
 
             _Reader.Take(buffer, offset, n);
@@ -220,6 +226,54 @@
         public override void Write(byte[] buffer, int offset, int count)
         {
             throw new NotSupportedException();
+        }
+
+        #endregion
+
+        #region Private-Methods
+
+        private void Fail(S3Exception error)
+        {
+            _Failure = error;
+            _OnFailure?.Invoke(error);
+            throw error;
+        }
+
+        /// <summary>
+        /// Count the file's size by reading and discarding the rest of the file part.  Returns null when the body ends
+        /// before the part's boundary or the file is larger than the largest file S3Server reads.
+        /// </summary>
+        private async Task<long?> CountRestAsync(CancellationToken token)
+        {
+            long total = _BytesRead;
+
+            while (true)
+            {
+                await _Reader.FillAsync(_Delimiter.Length + 1, token).ConfigureAwait(false);
+
+                int index = _Reader.IndexOf(_Delimiter);
+                if (index >= 0)
+                {
+                    total += index;
+                    if (total > _MaxBytes) return null;
+                    _Reader.Skip(index);
+                    _Done = true;
+                    return total;
+                }
+
+                if (_Reader.EndOfStream) return null;
+
+                int skip = _Reader.Available - (_Delimiter.Length - 1);
+                if (skip <= 0)
+                {
+                    if (!await _Reader.FillMoreAsync(token).ConfigureAwait(false)) return null;
+                    continue;
+                }
+
+                total += skip;
+                if (total > _MaxBytes) return null;
+                _Reader.Skip(skip);
+            }
         }
 
         #endregion

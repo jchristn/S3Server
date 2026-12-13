@@ -34,5 +34,12 @@
         [EnumMember(Value = "SHA256")]
         [XmlEnum(Name = "SHA256")]
         SHA256,
+
+        /// <summary>
+        /// CRC64NVME.
+        /// </summary>
+        [EnumMember(Value = "CRC64NVME")]
+        [XmlEnum(Name = "CRC64NVME")]
+        CRC64NVME,
     }
 }

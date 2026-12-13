@@ -1,5 +1,7 @@
 ﻿namespace S3ServerLibrary.S3Objects
 {
+    using System.ComponentModel;
+    using System.Text.Json.Serialization;
     using System.Xml.Serialization;
 
     /// <summary>
@@ -15,6 +17,26 @@
         /// </summary>
         [XmlElement(ElementName = "Grantee", IsNullable = true)]
         public Grantee Grantee { get; set; } = new Grantee();
+
+        /// <summary>
+        /// The recipient when the request names the Grantee element in the XML Schema instance namespace, as the AWS SDK
+        /// for .NET writes it (<c>&lt;xsi:Grantee xsi:type="..."&gt;</c>).  Setting it sets Grantee; it is always null
+        /// and never serialized.  For XML deserialization only; use Grantee.
+        /// </summary>
+        [XmlElement(ElementName = "Grantee", Namespace = "http://www.w3.org/2001/XMLSchema-instance")]
+        [JsonIgnore]
+        [EditorBrowsable(EditorBrowsableState.Never)]
+        public Grantee GranteeInXsiNamespace
+        {
+            get
+            {
+                return null;
+            }
+            set
+            {
+                if (value != null) Grantee = value;
+            }
+        }
 
         /// <summary>
         /// The permission given to the recipient.
