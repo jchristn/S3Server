@@ -500,6 +500,13 @@
         public S3Exception ValidationError { get; private set; } = null;
 
         /// <summary>
+        /// Set when a Signature Version 4 Authorization header lacks one of its components or has an empty one, and null otherwise.
+        /// The header is not refused while the request is parsed, because a server with signature validation disabled does not
+        /// use it; S3Server answers with this error when EnableSignatures is true.
+        /// </summary>
+        internal S3Exception AuthorizationError { get; private set; } = null;
+
+        /// <summary>
         /// Start-after key from a ListObjectsV2 request (the <c>start-after</c> querystring parameter), URL-decoded.
         /// Null when not supplied.
         /// </summary>
@@ -1845,7 +1852,15 @@
                 {
                     _Logger?.Invoke(_Header + "processing Authorization header");
                     Authorization = RetrieveHeaderValue("authorization");
-                    ParseAuthorizationHeader();
+
+                    try
+                    {
+                        ParseAuthorizationHeader();
+                    }
+                    catch (S3Exception e)
+                    {
+                        Defer(e);
+                    }
                 }
 
                 if (HeaderExists("range"))
@@ -2121,15 +2136,14 @@
         {
             string logMessage = "";
             if (String.IsNullOrEmpty(Authorization)) return;
-            string exceptionMsg = "Invalid authorization header format: " + Authorization;
-
             try
             {
                 #region Retrieve-Outer-Values
 
                 // [encryption] [values]
                 string[] valsOuter = Authorization.Split(new[] { ' ' }, 2);
-                if (valsOuter == null || valsOuter.Length < 2) throw new ArgumentException(exceptionMsg);
+                if (valsOuter.Length < 2)
+                    throw InvalidArgument("Authorization header is invalid -- one and only one ' ' (space) required", "Authorization", Authorization);
 
                 logMessage += _Header + "Authorization header : " + Authorization + Environment.NewLine;
                 logMessage += _Header + "Outer header values  :" + Environment.NewLine;
@@ -2155,7 +2169,9 @@
                         logMessage += "  " + i + ": " + valsInner[i].Trim() + Environment.NewLine;
                     }
 
-                    if (valsInner.Length != 2) throw new ArgumentException(exceptionMsg);
+                    if (valsInner.Length != 2 || String.IsNullOrWhiteSpace(valsInner[1]))
+                        throw InvalidArgument("AWS authorization header is invalid.  Expected AwsAccessKeyId:signature", "Authorization", Authorization);
+
                     SignatureVersion = S3SignatureVersion.Version2;
                     AccessKey = valsInner[0].Trim();
                     Signature = valsInner[1].Trim();
@@ -2198,6 +2214,8 @@
                         logMessage += i + ": " + keyValuePairs[i].Trim() + Environment.NewLine;
                     }
 
+                    AuthorizationError = CheckV4Components(keyValuePairsTrimmed);
+
                     foreach (string currKey in keyValuePairsTrimmed)
                     {
                         if (currKey.StartsWith("Credential="))
@@ -2206,7 +2224,12 @@
 
                             string credentialString = currKey.Replace("Credential=", "").Trim();
                             string[] credentialVals = credentialString.Split('/');
-                            if (credentialVals.Length < 5) throw new ArgumentException(exceptionMsg);
+                            if (credentialVals.Length < 5)
+                            {
+                                throw AuthorizationError ?? AuthorizationHeaderMalformed(
+                                    "the Credential is mal-formed; expecting \"<YOUR-AKID>/YYYYMMDD/REGION/SERVICE/aws4_request\".");
+                            }
+
                             AccessKey = credentialVals[0].Trim();
                             Region = credentialVals[2].Trim();
 
@@ -2260,13 +2283,41 @@
                 }
                 else
                 {
-                    throw new ArgumentException(exceptionMsg + Authorization);
+                    throw InvalidArgument("Unsupported Authorization Type", "Authorization", Authorization);
                 }
             }
             finally
             {
                 _Logger?.Invoke(logMessage);
             }
+        }
+
+        /// <summary>
+        /// Amazon S3's 400 AuthorizationHeaderMalformed for a Signature Version 4 header that lacks one of its three components
+        /// or has an empty one, or null when all three are present.
+        /// </summary>
+        private static S3Exception CheckV4Components(List<string> components)
+        {
+            foreach (string name in new[] { "Credential=", "SignedHeaders=", "Signature=" })
+            {
+                if (!components.Exists(c => c.StartsWith(name, StringComparison.Ordinal)))
+                    return AuthorizationHeaderMalformed("the authorization header requires three components: Credential, SignedHeaders, and Signature.");
+            }
+
+            foreach (string component in components)
+            {
+                if (component.Equals("Credential=") || component.Equals("SignedHeaders=") || component.Equals("Signature="))
+                    return AuthorizationHeaderMalformed("the authorization component \"" + component + "\" is malformed.");
+            }
+
+            return null;
+        }
+
+        private static S3Exception AuthorizationHeaderMalformed(string detail)
+        {
+            Error error = new Error(ErrorCode.AuthorizationHeaderMalformed);
+            error.Message = "The authorization header is malformed; " + detail;
+            return new S3Exception(error);
         }
 
         private void ParseHostnameAndUrl()

@@ -2,6 +2,26 @@
 
 ## Current Version
 
+v8.6.0 (2026-12-16)
+
+Three gaps in how requests are authenticated and parsed. A minor release because it adds a setting and changes answers; see "Changed".
+
+Added
+
+- The `x-amz-*` query parameters of a Signature Version 4 presigned URL act as the request headers they stand for, as on Amazon S3. Presigners such as the AWS SDK for JavaScript v3 move `x-amz-meta-*`, `x-amz-checksum-*`, `x-amz-acl`, `x-amz-tagging`, `x-amz-storage-class`, `x-amz-copy-source`, and others into the query; S3Server ignored them, so a callback never saw the metadata, checksum, or ACL the URL was signed with. They are added to the request's headers before it is parsed, so `S3Request` properties, routing (`CopyObject`), and `RetrieveHeaderValue` see them. The signed query value replaces an unsigned header of the same name. The parameters of the signature itself, and `x-amz-content-sha256`, `x-amz-decoded-content-length`, and `x-amz-trailer`, are not copied
+- `S3ServerSettings.ApplyPresignedQueryHeaders` (default `true`). Set it to `false` behind a gateway that verifies presigned URLs and rewrites `x-amz-*` headers but forwards the original query string
+- `ErrorCode.InvalidTag` (400), appended so existing values keep their numbers
+
+Fixed
+
+- An `Authorization` header that could not be parsed was `500 InternalError`. It is now Amazon S3's `400`: `AuthorizationHeaderMalformed` for a Signature Version 4 header with a malformed credential, and `InvalidArgument` (with `ArgumentName` and `ArgumentValue`) for another authorization type (`Bearer`, `Basic`), a header without a space, or a malformed Signature Version 2 header. Codes and messages were recorded from Amazon S3 (us-west-1) on 2026-12-16
+- With `EnableSignatureV2`, a path-style request for a bucket failed with `403 SignatureDoesNotMatch` from clients that request `/bucket` and sign `/bucket/`, as botocore (boto3 and the AWS CLI) does: CreateBucket, HeadBucket, ListObjects, ListObjectsV2, the bucket subresources, DeleteBucket, and presigned bucket URLs. A signature over either form is accepted
+
+Changed
+
+- With `EnableSignatures`, a Signature Version 4 header that lacks `Credential`, `SignedHeaders`, or `Signature` is `400 AuthorizationHeaderMalformed`, as on Amazon S3; before, `403 AccessDenied`. With signatures disabled such a header is still ignored
+- A callback that verifies checksums now sees the one a presigned URL carries. The AWS SDK for JavaScript v3 adds the CRC32 of an empty body to a presigned PutObject by default, which then does not match an upload with content, as on Amazon S3; presign with `requestChecksumCalculation: "WHEN_REQUIRED"`
+
 v8.5.1 (2026-12-13)
 
 Fixed

@@ -157,6 +157,8 @@
                         return "The SOAP request body is invalid.";
                     case ErrorCode.InvalidStorageClass:
                         return "The storage class you specified is not valid";
+                    case ErrorCode.InvalidTag:
+                        return "The tag provided was not a valid tag. This error can occur if the tag did not pass input validation.";
                     case ErrorCode.InvalidTargetBucketForLogging:
                         return "The target bucket for logging does not exist, is not owned by you, or does not have the appropriate grants for the log-delivery group.";
                     case ErrorCode.InvalidToken:
@@ -559,6 +561,8 @@
                     case ErrorCode.InvalidSOAPRequest:
                         return 400;
                     case ErrorCode.InvalidStorageClass:
+                        return 400;
+                    case ErrorCode.InvalidTag:
                         return 400;
                     case ErrorCode.InvalidTargetBucketForLogging:
                         return 400;

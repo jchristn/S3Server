@@ -210,6 +210,7 @@ S3ServerSettings settings = new S3ServerSettings
     // Optional: Answer PutObject and UploadPart sent with plain Transfer-Encoding: chunked
     // (not aws-chunked) with 501 NotImplemented, as Amazon S3 does (default false, which accepts them)
     RejectChunkedTransferEncoding = false,
+    ApplyPresignedQueryHeaders = true,
 
     // Note: UseTcpServer is deprecated in v7.0; Watson now uses TCP natively
     UseTcpServer = false
@@ -330,6 +331,10 @@ server.Service.GetSecretKey = (ctx) =>
 
 Signature V4 is accepted in either form Amazon S3 accepts: the `Authorization` header, or the query string of a presigned URL (`X-Amz-Algorithm`, `X-Amz-Credential`, `X-Amz-Date`, `X-Amz-Expires`, `X-Amz-SignedHeaders`, `X-Amz-Signature`, as produced by `aws s3 presign`, boto3 `generate_presigned_url`, and the AWS SDKs). For a presigned URL, `ctx.Request.AccessKey`, `Region`, `SignedHeaders`, and `Signature` come from the decoded query, so `GetSecretKey` looks the key up the same way. The signature is computed over `X-Amz-Date` and `UNSIGNED-PAYLOAD` (or the `x-amz-content-sha256` header when the client sends one). Before the secret key is looked up, a presigned URL with a missing or malformed parameter, or an `X-Amz-Expires` that is not 1 to 604800 seconds, is answered with `400 AuthorizationQueryParametersError`; an expired one, or one dated more than 15 minutes in the future, with `403 AccessDenied`.
 
+**Headers in a presigned URL.** Presigners such as the AWS SDK for JavaScript v3 move the `x-amz-*` headers of the request they sign (`x-amz-meta-*`, `x-amz-checksum-*`, `x-amz-acl`, `x-amz-tagging`, `x-amz-copy-source`, and others) into the query string. As Amazon S3 does, S3Server treats them as the headers they stand for: they are added to the request's headers before it is parsed, so `S3Request` properties and `RetrieveHeaderValue` return them. A signed query value replaces an unsigned header of the same name. Set `ApplyPresignedQueryHeaders` to `false` if a gateway in front of S3Server verifies presigned URLs and rewrites `x-amz-*` headers (bucket names in `x-amz-copy-source`, for example) but forwards the original query, whose values would replace the rewritten ones.
+
+An `Authorization` header S3Server cannot parse is answered `400` with Amazon S3's code and message (`AuthorizationHeaderMalformed`, or `InvalidArgument` for an unsupported type such as `Bearer`), before any callback.
+
 **Signed payloads.** When `x-amz-content-sha256` is a body hash (64 hexadecimal digits, as the AWS SDKs and CLI send for small uploads and XML bodies), the signature is checked against that value without reading the body, and the body is verified as it is read: `ctx.Request.Data` computes the SHA-256 while the callback reads, and the read that reaches the end of the body (the read that returns the last byte of the `Content-Length`, or the read that returns 0 for a body without one) throws `S3Exception` with Amazon S3's `400 XAmzContentSHA256Mismatch` (with `ClientComputedContentSHA256` and `S3ComputedContentSHA256`) instead of returning. S3Server answers that error even when the callback catches the exception. Nothing is buffered, so a body of any size works (before 8.5.0 the body was read into one byte array, and a body over 2 GiB was answered `500`). `DataAsBytes`, `DataAsString`, and `ReadChunk` perform the same check. The contract for a callback that streams the body:
 
 - read the whole body: `Content-Length` bytes, or until a read returns 0 (or `ReadChunk` until `IsFinal`); the hash is only compared at the end of the body
@@ -338,7 +343,7 @@ Signature V4 is accepted in either form Amazon S3 accepts: the `Authorization` h
 
 An `x-amz-content-sha256` that is neither a hash nor one of Amazon S3's literals (`UNSIGNED-PAYLOAD`, `STREAMING-*`) is answered `400 InvalidArgument`, as on Amazon S3. `UNSIGNED-PAYLOAD` and `STREAMING-*` bodies are not hashed (see [Chunked Transfer Encoding](#chunked-transfer-encoding) for aws-chunked). A header-signed request without `x-amz-content-sha256` (which Amazon S3 requires, but some generic SigV4 signers omit) is signed over the body's hash, so S3Server reads that body into memory to verify the signature, and such a body must stay under 2 GiB. Payload hashes are only verified when `EnableSignatures` is `true`.
 
-When `EnableSignatureV2` is `true`, S3Server validates legacy V2 header signatures such as `Authorization: AWS AWSAccessKeyId:Signature` and V2 signed URLs containing `AWSAccessKeyId`, `Expires`, and `Signature`. Expired V2 signed URLs are rejected. V2 support is intended for compatibility with older S3 clients and S3-compatible storage ecosystems; AWS has deprecated Signature V2, so leave it disabled unless you need that legacy behavior.
+When `EnableSignatureV2` is `true`, S3Server validates legacy V2 header signatures such as `Authorization: AWS AWSAccessKeyId:Signature` and V2 signed URLs containing `AWSAccessKeyId`, `Expires`, and `Signature`. Expired V2 signed URLs are rejected. For a path-style bucket request, a signature over `/bucket/` is accepted when the client sends `/bucket`, as botocore does. V2 support is intended for compatibility with older S3 clients and S3-compatible storage ecosystems; AWS has deprecated Signature V2, so leave it disabled unless you need that legacy behavior.
 
 ### Anonymous Public Access
 
@@ -1224,6 +1229,10 @@ Have a feature request or found an issue? Please [file an issue on GitHub](https
 ## Version History
 
 Refer to [CHANGELOG.md](CHANGELOG.md) for version history and release notes.
+
+## New in v8.6.0
+
+- The `x-amz-*` query parameters of a Signature Version 4 presigned URL are request headers, as on Amazon S3 (`ApplyPresignedQueryHeaders`, default `true`); malformed `Authorization` headers are `400`, not `500`; Signature Version 2 bucket requests from botocore (boto3, the AWS CLI) verify. See [CHANGELOG.md](CHANGELOG.md)
 
 ## New in v8.5.1
 

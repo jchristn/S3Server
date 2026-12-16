@@ -133,6 +133,18 @@
         public bool RejectChunkedTransferEncoding { get; set; } = false;
 
         /// <summary>
+        /// When true, the x-amz-* query parameters of a Signature Version 4 presigned URL that are not part of the signature
+        /// itself (x-amz-meta-*, x-amz-checksum-*, x-amz-acl, x-amz-tagging, x-amz-copy-source, ...) are added to the request's
+        /// headers before the request is parsed, as Amazon S3 treats them: S3Request properties, routing, and
+        /// RetrieveHeaderValue then see them whether the client sent a header or its presigner put it in the URL.  A signed
+        /// query value replaces an unsigned header of the same name; a header named in X-Amz-SignedHeaders is left as sent.
+        /// Set to false when a gateway in front of this server verifies presigned URLs and rewrites x-amz-* headers (for
+        /// example, bucket names in x-amz-copy-source) but forwards the original query string, whose values would otherwise
+        /// replace the rewritten ones.  Default is true.
+        /// </summary>
+        public bool ApplyPresignedQueryHeaders { get; set; } = true;
+
+        /// <summary>
         /// When false, headers Amazon S3 does not send are removed from the webserver's default response headers when the
         /// server is constructed: the request-only headers Host, Accept, Accept-Language, and Accept-Charset, the blanket
         /// Cache-Control, the CORS Access-Control-* headers (see EmitCorsHeaders), and Connection when the webserver has

@@ -714,6 +714,115 @@ namespace Test.Shared.Tests
                 }
             }, token).ConfigureAwait(false);
 
+            await runner.RunTestAsync("Malformed Authorization headers get Amazon S3's 400 answers, not 500", async (ct) =>
+            {
+                // Expected values recorded from Amazon S3 (us-west-1) on 2026-12-16.
+                const string components = "The authorization header is malformed; the authorization header requires three components: Credential, SignedHeaders, and Signature.";
+                const string credential = "The authorization header is malformed; the Credential is mal-formed; expecting \"&lt;YOUR-AKID&gt;/YYYYMMDD/REGION/SERVICE/aws4_request\".";
+                const string space = "Authorization header is invalid -- one and only one ' ' (space) required";
+                const string v2 = "AWS authorization header is invalid.  Expected AwsAccessKeyId:signature";
+                const string scope = "a/20261216/us-west-1/s3/aws4_request";
+                foreach (string[] c in new[]
+                {
+                    new[] { "AWS4-HMAC-SHA256 Credential=x", "AuthorizationHeaderMalformed", components },
+                    new[] { "AWS4-HMAC-SHA256 foo", "AuthorizationHeaderMalformed", components },
+                    new[] { "AWS4-HMAC-SHA256 Credential=" + scope + ", SignedHeaders=host", "AuthorizationHeaderMalformed", components },
+                    new[] { "AWS4-HMAC-SHA256 Credential=" + scope + ", Signature=ab", "AuthorizationHeaderMalformed", components },
+                    new[] { "AWS4-HMAC-SHA256 Credential=x, SignedHeaders=host, Signature=ab", "AuthorizationHeaderMalformed", credential },
+                    new[] { "AWS4-HMAC-SHA256 Credential=a/20261216/us-west-1/s3, SignedHeaders=host, Signature=ab", "AuthorizationHeaderMalformed", credential },
+                    new[] { "AWS4-HMAC-SHA256 Credential=, SignedHeaders=host, Signature=ab", "AuthorizationHeaderMalformed", "The authorization header is malformed; the authorization component \"Credential=\" is malformed." },
+                    new[] { "AWS4-HMAC-SHA256", "InvalidArgument", space },
+                    new[] { "garbage", "InvalidArgument", space },
+                    new[] { "AWS x", "InvalidArgument", v2 },
+                    new[] { "AWS a:b:c", "InvalidArgument", v2 },
+                    new[] { "AWS a:", "InvalidArgument", v2 },
+                    new[] { "Bearer abc", "InvalidArgument", "Unsupported Authorization Type" },
+                    new[] { "Basic Zm9v", "InvalidArgument", "Unsupported Authorization Type" }
+                })
+                {
+                    using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, server.BaseUrl + "/"))
+                    {
+                        request.Headers.TryAddWithoutValidation("Authorization", c[0]);
+                        HttpResponseMessage response = await server.HttpClient.SendAsync(request, ct).ConfigureAwait(false);
+                        string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        AssertHelper.StatusCodeEquals(HttpStatusCode.BadRequest, response, c[0]);
+                        AssertHelper.StringContains(body, "<Code>" + c[1] + "</Code><Message>" + c[2] + "</Message>", c[0]);
+                        if (c[1] == "InvalidArgument")
+                            AssertHelper.StringContains(body, "<ArgumentName>Authorization</ArgumentName><ArgumentValue>" + c[0] + "</ArgumentValue>", c[0]);
+                    }
+                }
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("x-amz-* query parameters of a presigned URL are request headers; an unsigned header cannot override them", async (ct) =>
+            {
+                System.Collections.Concurrent.ConcurrentQueue<string> seen = new System.Collections.Concurrent.ConcurrentQueue<string>();
+                Func<S3ServerLibrary.S3Context, Task<bool>> original = server.Server.Settings.AuthenticatedRequestHandler;
+                string[] names = { "x-amz-meta-owner", "x-amz-acl", "x-amz-checksum-algorithm", "x-amz-date", "x-amz-content-sha256" };
+                server.Server.Settings.AuthenticatedRequestHandler = (ctx) =>
+                {
+                    foreach (string name in names) seen.Enqueue(name + "=" + ctx.Request.RetrieveHeaderValue(name));
+                    seen.Enqueue("ChecksumAlgorithm=" + ctx.Request.ChecksumAlgorithm);
+                    return Task.FromResult(false);
+                };
+
+                try
+                {
+                    List<KeyValuePair<string, string>> extra = new List<KeyValuePair<string, string>>
+                    {
+                        new KeyValuePair<string, string>("x-amz-meta-owner", "user 42+\u00e9"),
+                        new KeyValuePair<string, string>("X-Amz-Acl", "private"),
+                        new KeyValuePair<string, string>("x-amz-checksum-algorithm", "CRC32"),
+                        new KeyValuePair<string, string>("X-Amz-Content-Sha256", "UNSIGNED-PAYLOAD")
+                    };
+                    string url = CreateV4PresignedUrl(server, "GET", "test-object.txt", extra, DateTime.UtcNow, 300);
+                    using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, url))
+                    {
+                        request.Headers.TryAddWithoutValidation("x-amz-acl", "public-read");
+                        HttpResponseMessage response = await server.HttpClient.SendAsync(request, ct).ConfigureAwait(false);
+                        AssertHelper.StatusCodeEquals(HttpStatusCode.OK, response, "presigned GET");
+                    }
+
+                    AssertHelper.AreEqual("x-amz-meta-owner=user 42+\u00e9|x-amz-acl=private|x-amz-checksum-algorithm=CRC32|x-amz-date=|x-amz-content-sha256=|ChecksumAlgorithm=CRC32", String.Join("|", seen), "headers the application sees");
+
+                    while (seen.TryDequeue(out _)) { }
+                    server.Server.Settings.ApplyPresignedQueryHeaders = false;
+                    HttpResponseMessage off = await server.HttpClient.GetAsync(url, ct).ConfigureAwait(false);
+                    AssertHelper.StatusCodeEquals(HttpStatusCode.OK, off, "presigned GET with the setting off");
+                    AssertHelper.AreEqual("x-amz-meta-owner=|x-amz-acl=|x-amz-checksum-algorithm=|x-amz-date=|x-amz-content-sha256=|ChecksumAlgorithm=", String.Join("|", seen), "headers with ApplyPresignedQueryHeaders false");
+                }
+                finally
+                {
+                    server.Server.Settings.ApplyPresignedQueryHeaders = true;
+                    server.Server.Settings.AuthenticatedRequestHandler = original;
+                }
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("Presigned query headers: no effect without presigning or with Authorization, signed headers kept, control characters refused", (ct) =>
+            {
+                const string auth = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=ab&X-Amz-SignedHeaders=host%3Bx-amz-acl&";
+                System.Collections.Specialized.NameValueCollection headers = new System.Collections.Specialized.NameValueCollection();
+                S3ServerLibrary.PresignedQueryHeaders.Apply("?x-amz-acl=private&x-amz-meta-a=1", headers);
+                AssertHelper.AreEqual(0, headers.Count, "not presigned");
+
+                S3ServerLibrary.PresignedQueryHeaders.Apply("?" + auth + "x-amz-acl=private&x-amz-meta-a=1&x-amz-copy-source=b%2Fk&prefix=p", headers);
+                AssertHelper.AreEqual(null, headers["x-amz-acl"], "a signed header the client did not send is not filled in");
+                AssertHelper.AreEqual("1", headers["x-amz-meta-a"], "metadata");
+                AssertHelper.AreEqual("b/k", headers["x-amz-copy-source"], "copy source");
+                AssertHelper.AreEqual(2, headers.Count, "only x-amz-* headers");
+
+                headers.Clear();
+                headers.Add("Authorization", "AWS a:b");
+                S3ServerLibrary.PresignedQueryHeaders.Apply(auth + "x-amz-meta-a=1", headers);
+                AssertHelper.AreEqual(1, headers.Count, "with an Authorization header");
+
+                headers.Clear();
+                bool refused = false;
+                try { S3ServerLibrary.PresignedQueryHeaders.Apply(auth + "x-amz-meta-a=1%0d%0aX-Evil:1", headers); }
+                catch (S3ServerLibrary.S3Exception e) { refused = e.Error.Code == S3ServerLibrary.S3Objects.ErrorCode.InvalidArgument; }
+                AssertHelper.IsTrue(refused, "control characters are 400 InvalidArgument");
+                return Task.CompletedTask;
+            }, token).ConfigureAwait(false);
+
             await runner.RunTestAsync("V4 presigned GET with credential service s4 returns AuthorizationQueryParametersError", async (ct) =>
             {
                 string url = CreateV4PresignedUrl(server, "GET", "presigned-service.txt", null, DateTime.UtcNow, 300, service: "s4");

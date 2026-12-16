@@ -288,6 +288,9 @@
                 {
                     try
                     {
+                        if (_Settings.ApplyPresignedQueryHeaders)
+                            PresignedQueryHeaders.Apply(ctx.Request?.Query?.Querystring, ctx.Request?.Headers);
+
                         s3ctx = new S3Context(ctx, Service.FindMatchingBaseDomain, null, (_Settings.Logging.S3Requests ? _Settings.Logger : null));
                     }
                     catch (Exception e) when (TelemetryStage.Fail(parseStage, e))
@@ -1923,6 +1926,13 @@
 
             RefuseMixedAuthentication(s3ctx.Request);
 
+            if (s3ctx.Request.AuthorizationError != null)
+            {
+                _Settings.Logger?.Invoke(_Header + "malformed Authorization header");
+                MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeUnsupported);
+                throw s3ctx.Request.AuthorizationError;
+            }
+
             if (!HasAuthenticationMaterial(s3ctx))
             {
                 if (Service.IsAnonymousRequestAllowed != null
@@ -2743,7 +2753,8 @@
                 bucketName))
             {
                 string expected = V2SignatureOverDecodedSubresources(result.StringToSign, result.CanonicalizedResource, secretKey) ?? result.Signature;
-                if (!SignaturesMatch(expected, s3ctx.Request.Signature))
+                if (!SignaturesMatch(expected, s3ctx.Request.Signature)
+                    && !SignaturesMatch(V2BucketSignatureWithSlash(result.StringToSign, result.CanonicalizedResource, secretKey), s3ctx.Request.Signature))
                 {
                     _Settings.Logger?.Invoke(_Header + "invalid v2 signature '" + s3ctx.Request.Signature + "'");
                     MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeMismatch);
@@ -2788,7 +2799,8 @@
                 bucketName))
             {
                 string expected = V2SignatureOverDecodedSubresources(result.StringToSign, result.CanonicalizedResource, secretKey) ?? result.Signature;
-                if (!SignaturesMatch(expected, s3ctx.Request.Signature))
+                if (!SignaturesMatch(expected, s3ctx.Request.Signature)
+                    && !SignaturesMatch(V2BucketSignatureWithSlash(result.StringToSign, result.CanonicalizedResource, secretKey), s3ctx.Request.Signature))
                 {
                     _Settings.Logger?.Invoke(_Header + "invalid v2 signed URL signature '" + s3ctx.Request.Signature + "'");
                     MarkSignatureOutcome(S3ServerTelemetryNames.OutcomeMismatch);
@@ -2818,6 +2830,29 @@
             using (HMACSHA1 hmac = new HMACSHA1(Encoding.UTF8.GetBytes(secretKey)))
             {
                 return Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(decodedStringToSign)));
+            }
+        }
+
+        /// <summary>
+        /// The Signature Version 2 signature of a request for a bucket (path-style, "/bucket") with the canonical resource
+        /// "/bucket/".  Some clients, botocore (boto3 and the AWS CLI) among them, request "/bucket" and sign "/bucket/", the
+        /// canonical form of a bucket in Amazon S3's documentation.  Both name the same bucket, so either signature is
+        /// accepted.  Returns null when the resource is not a bucket without a trailing slash.
+        /// </summary>
+        internal static string V2BucketSignatureWithSlash(string stringToSign, string canonicalizedResource, string secretKey)
+        {
+            if (String.IsNullOrEmpty(stringToSign) || String.IsNullOrEmpty(canonicalizedResource) || secretKey == null) return null;
+            if (!stringToSign.EndsWith(canonicalizedResource, StringComparison.Ordinal)) return null;
+
+            int queryStart = canonicalizedResource.IndexOf('?');
+            string path = queryStart < 0 ? canonicalizedResource : canonicalizedResource.Substring(0, queryStart);
+            if (path.Length < 2 || path[0] != '/' || path.IndexOf('/', 1) >= 0) return null;
+
+            string query = queryStart < 0 ? "" : "?" + DecodeSubresourceValues(canonicalizedResource.Substring(queryStart + 1));
+            string withSlash = stringToSign.Substring(0, stringToSign.Length - canonicalizedResource.Length) + path + "/" + query;
+            using (HMACSHA1 hmac = new HMACSHA1(Encoding.UTF8.GetBytes(secretKey)))
+            {
+                return Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(withSlash)));
             }
         }
 

@@ -89,6 +89,54 @@ namespace Test.Shared.Tests
                 AssertHelper.AreEqual(server.AccessKey, accessKey, "credential lookup access key");
             }, token).ConfigureAwait(false);
 
+            await runner.RunTestAsync("V2 header signature over /bucket/ is accepted for a request to /bucket, as botocore signs", async (ct) =>
+            {
+                string bucket = "/" + server.Bucket;
+                foreach (string[] c in new[]
+                {
+                    new[] { "GET", "", "" },
+                    new[] { "GET", "?list-type=2&prefix=a", "" },
+                    new[] { "GET", "?location", "?location" },
+                    new[] { "HEAD", "", "" }
+                })
+                {
+                    foreach (string signedPath in new[] { bucket, bucket + "/" })
+                    {
+                        HttpResponseMessage response = await SendV2Async(server, c[0], bucket + c[1], signedPath + c[2], ct).ConfigureAwait(false);
+                        AssertHelper.StatusCodeEquals(HttpStatusCode.OK, response, c[0] + " " + c[1] + " signed over " + signedPath + c[2]);
+                    }
+                }
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V2 bucket signatures over another resource are still refused", async (ct) =>
+            {
+                string bucket = "/" + server.Bucket;
+                foreach (string[] c in new[]
+                {
+                    new[] { bucket, "/other-bucket/" },
+                    new[] { bucket, bucket + "//" },
+                    new[] { bucket, "/" },
+                    new[] { bucket + "?location", bucket + "/" },
+                    new[] { bucket + "/test-object.txt", bucket + "/test-object.txt/" },
+                    new[] { bucket + "/test-object.txt", bucket + "/" },
+                    new[] { "/", "//" }
+                })
+                {
+                    HttpResponseMessage response = await SendV2Async(server, "GET", c[0], c[1], ct).ConfigureAwait(false);
+                    AssertHelper.StatusCodeEquals(HttpStatusCode.Forbidden, response, c[0] + " signed over " + c[1]);
+                    AssertHelper.StringContains(await response.Content.ReadAsStringAsync().ConfigureAwait(false), "SignatureDoesNotMatch", "error code");
+                }
+            }, token).ConfigureAwait(false);
+
+            await runner.RunTestAsync("V2 signed URL over /bucket/ is accepted for /bucket", async (ct) =>
+            {
+                long expires = DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds();
+                string signature = HmacSha1(server.SecretKey, "GET\n\n\n" + expires + "\n/" + server.Bucket + "/");
+                HttpResponseMessage response = await server.HttpClient.GetAsync(server.BaseUrl + "/" + server.Bucket
+                    + "?encoding-type=url&AWSAccessKeyId=" + server.AccessKey + "&Expires=" + expires + "&Signature=" + Uri.EscapeDataString(signature), ct).ConfigureAwait(false);
+                AssertHelper.StatusCodeEquals(HttpStatusCode.OK, response, "V2 signed URL for a bucket");
+            }, token).ConfigureAwait(false);
+
             await runner.RunTestAsync("Valid V2 signed URL allows GetObject", async (ct) =>
             {
                 string url = CreateV2SignedUrl(server, HttpMethod.Get, server.BaseUrl + "/" + server.Bucket + "/test-object.txt");
@@ -291,6 +339,15 @@ namespace Test.Shared.Tests
                 + "&AWSAccessKeyId=" + Uri.EscapeDataString(server.AccessKey)
                 + "&Expires=" + expiresValue
                 + "&Signature=" + Uri.EscapeDataString(signature);
+        }
+
+        private static async Task<HttpResponseMessage> SendV2Async(S3TestServer server, string method, string pathAndQuery, string signedResource, CancellationToken ct)
+        {
+            string date = DateTime.UtcNow.ToString("R");
+            HttpRequestMessage request = new HttpRequestMessage(new HttpMethod(method), server.BaseUrl + pathAndQuery);
+            request.Headers.TryAddWithoutValidation("Date", date);
+            request.Headers.TryAddWithoutValidation("Authorization", "AWS " + server.AccessKey + ":" + HmacSha1(server.SecretKey, method + "\n\n\n" + date + "\n" + signedResource));
+            return await server.HttpClient.SendAsync(request, ct).ConfigureAwait(false);
         }
 
         private static string HmacSha1(string secretKey, string stringToSign)

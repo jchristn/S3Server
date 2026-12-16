@@ -272,6 +272,12 @@ OperationLimitsSettings.MaxPutObjectSize controls maximum object size for PutObj
 
 Two layers: HTTP `Transfer-Encoding: chunked` (`TransferChunked`, removed by `HttpChunkedRequestStream`, so `Data` is the entity body) and `aws-chunked` (`AwsChunked`, decoded by `AwsChunkReader` in `ReadChunk`, trailers into `Trailers`). `Chunked` is either. `ReadChunk()` returns the innermost layer's chunks until `IsFinal`. S3Context never disposes the request stream (Watson owns it); a body read to its end keeps the connection alive. Body failures surface through the internal `BodyError` (IncompleteBody, EntityTooLarge).
 
+## Recent Changes in v8.6.0
+
+- `PresignedQueryHeaders.Apply` runs before `S3Context` is constructed (S3ServerSettings.ApplyPresignedQueryHeaders, default true): x-amz-* query parameters of a V4 presigned URL become request headers; signature and payload-framing parameters never do; names in X-Amz-SignedHeaders are skipped
+- `ParseAuthorizationHeader` throws S3Exception (deferred to ValidationError, 400); a V4 header missing a component sets the internal `AuthorizationError`, thrown only when EnableSignatures is true
+- `V2BucketSignatureWithSlash`: V2 bucket signatures over `/bucket/` verify for a request to `/bucket`
+
 ## Recent Changes in v8.5.1
 
 - `PayloadHashStream` completes (verifies) on the read that reaches the declared Content-Length, not only on a read returning 0

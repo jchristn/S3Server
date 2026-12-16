@@ -684,6 +684,13 @@
         /// </summary>
         [EnumMember(Value = "XAmzContentSHA256Mismatch")]
         [XmlEnum(Name = "XAmzContentSHA256Mismatch")]
-        XAmzContentSHA256Mismatch
+        XAmzContentSHA256Mismatch,
+
+        /// <summary>
+        /// A tag in the request is not valid (its key or value, or there are too many).  Maps to HTTP 400.
+        /// </summary>
+        [EnumMember(Value = "InvalidTag")]
+        [XmlEnum(Name = "InvalidTag")]
+        InvalidTag
     }
 }

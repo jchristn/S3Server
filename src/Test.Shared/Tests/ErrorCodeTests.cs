@@ -54,7 +54,8 @@ namespace Test.Shared.Tests
                 new object[] { ErrorCode.InvalidAccessKeyId, 403, "The AWS Access Key Id you provided does not exist in our records." },
                 new object[] { ErrorCode.SignatureDoesNotMatch, 403, "The request signature we calculated does not match the signature you provided. Check your key and signing method." },
                 new object[] { ErrorCode.RequestTimeTooSkewed, 403, "The difference between the request time and the current time is too large." },
-                new object[] { ErrorCode.XAmzContentSHA256Mismatch, 400, "The provided 'x-amz-content-sha256' header does not match what was computed." }
+                new object[] { ErrorCode.XAmzContentSHA256Mismatch, 400, "The provided 'x-amz-content-sha256' header does not match what was computed." },
+                new object[] { ErrorCode.InvalidTag, 400, "The tag provided was not a valid tag. This error can occur if the tag did not pass input validation." }
             };
 
             foreach (object[] c in codes)
@@ -143,6 +144,7 @@ namespace Test.Shared.Tests
                 AssertHelper.AreEqual(last + 3, (int)ErrorCode.AccessControlListNotSupported, "AccessControlListNotSupported");
                 AssertHelper.AreEqual(last + 4, (int)ErrorCode.NoSuchTagSet, "NoSuchTagSet");
                 AssertHelper.AreEqual(last + 5, (int)ErrorCode.XAmzContentSHA256Mismatch, "XAmzContentSHA256Mismatch");
+                AssertHelper.AreEqual(last + 6, (int)ErrorCode.InvalidTag, "InvalidTag");
                 AssertHelper.AreEqual(0, (int)ErrorCode.AccessDenied, "first member unchanged");
                 await Task.CompletedTask.ConfigureAwait(false);
             }, token).ConfigureAwait(false);
